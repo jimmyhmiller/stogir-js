@@ -1,8 +1,11 @@
-;;; js [--bytecode | --compiled] [--stress] [--soon] [--heap] FILE: runs a JavaScript program, as the
+;;; js [--bytecode | --compiled] [--stress] [--check] [--soon] [--heap] [--tell] [--full] [--most=N] [--warm=N] [--hot=N] FILE: runs a JavaScript program, as the
 ;;; description of the language (js/) says: as bytecode, and as compiled code once a function is entered
-;;; often; or as bytecode alone, or compiled code alone. With --stress, it collects at every chance there is;
+;;; often; or as bytecode alone, or compiled code alone. With --stress, it collects at every chance there is; with --check, it looks whether a collection missed anything;
 ;;; with --soon, it makes better code as soon as it can; with --heap, it says after how many times it
-;;; collected, and how many bytes are in use.
+;;; collected, and how many bytes are in use;
+;;; with --tell, what code it made; with --most=N, at most so many codes are made, and it says which was the last;
+;;; with --full, better code gets every optimization there is;
+;;; with --warm=N, a function is made code of once it is entered more than so often.
 (module stogir-js.tools.js)
 (import "coil.alloc" :use [malloc-allocator])
 (import "coil.fs" :as fs)
@@ -10,22 +13,44 @@
 (import "coil.result" :use [Ok Err])
 (import "js" :as js)
 (import "stogir-runtime.engine.program" :as program)
+(import "stogir-runtime.engine.compile" :as compile)
 (import "stogir-runtime.engine.heap" :as heap)
 
+(defn begins? [(flag String) (with String)] (-> bool)
+  (let [(mut so) (>= (len flag) (len with))]
+    (when so (for [k (range 0 (len with))] (when (!= (get flag k) (get with k)) (set! so false))))
+    so))
+(defn number [(flag String) (from i64)] (-> i64)
+  (let [(mut n) 0]
+    (for [k (range from (len flag))] (set! n (+ (* n 10) (- (cast i64 (get flag k)) 48))))
+    n))
+
 (defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
-  (when (< argc 2) (panic "Usage: js [--bytecode | --compiled] [--stress] [--soon] [--heap] FILE"))
-  (let [path (str/from-cstr (load (index argv (- (cast i64 argc) 1)))) (mut way) program/TIERS (mut report) false]
+  (when (< argc 2) (panic "Usage: js [--bytecode | --compiled] [--stress] [--check] [--soon] [--heap] [--tell] [--full] [--most=N] [--warm=N] [--hot=N] FILE"))
+  (let [path (str/from-cstr (load (index argv (- (cast i64 argc) 1)))) (mut way) program/TIERS (mut report) false (mut tell) false]
     (for [i (range 1 (- (cast i64 argc) 1))]
       (let [flag (str/from-cstr (load (index argv i)))]
         (cond (= flag "--bytecode") (set! way program/BYTECODE)
               (= flag "--compiled") (set! way program/COMPILED)
               (= flag "--stress") (heap/stress!)
+              (= flag "--check") (heap/checking!)
               (= flag "--heap") (set! report true)
               (= flag "--soon") (program/soon!)
-              :else (panic "Usage: js [--bytecode | --compiled] [--stress] [--soon] [--heap] FILE"))))
+              (= flag "--tell") (set! tell true)
+              (= flag "--full") (program/full!)
+              (= flag "--whole") (program/whole!)
+              (begins? flag "--most=") (program/most! (number flag 7))
+              (begins? flag "--warm=") (program/warm! (number flag 7))
+              (begins? flag "--hot=") (program/hot! (number flag 6))
+              :else (panic "Usage: js [--bytecode | --compiled] [--stress] [--check] [--soon] [--heap] [--tell] [--full] [--most=N] [--warm=N] [--hot=N] FILE"))))
     (match (fs/read-file (malloc-allocator) path)
       (Ok [bytes] (let [status (js/run-program path (cast String bytes) way)]
                    (when report
                      (let [h (heap/heap)] (eprintln "{} collections, {} of them major, {} bytes in use, {} in pages" (.minors h) (.majors h) (heap/used) (heap/chunked))))
+                   (when tell
+                     (let [t (program/told)] (eprintln "{} codes made of {} instructions, {} values, {} of loops, {} again, in {} ms" (.codes t) (.instructions t) (.values t) (.loops t) (.again t) (/ (.time t) 1000))
+                       (let [c (compile/counts)]
+                         (for [i (range 0 256)] (when (> (get (.times c) i) 0) (eprintln "operation {} {} times, {} values, left {}" i (get (.times c) i) (get (.values c) i) (get (.left c) i))))
+                         (for [i (range 0 256)] (when (> (get (.kinds c) i) 0) (eprintln "kind {} {}" i (get (.kinds c) i)))))))
                    status))
       (Err [_] (do (eprintln "Could not open file \"{}\"." path) 74)))))

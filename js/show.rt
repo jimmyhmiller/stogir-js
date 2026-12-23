@@ -8,13 +8,15 @@ show(v)
   | v: True      => "true"
   | v: False     => "false"
   | v: Key       => v.text.bytes
+  | v: BigInt    => big_text(v, 10)
   | v: Symbol    => "Symbol({symbol_text(v)})"
   | v: Function  => "function"
   | v: Object    => "[object]"
   | v: Unset     => "unset"
   | v: Value     => "something of the runtime"
 
-fn print_all(args: Words) {
+fn print_all(args: Words) { let t = line_of(args); print(t) }
+fn line_of(args: Words): Bytes {
   let out = new_text()
   for i in 0 .. args.count {
     if i > 0 { write_byte(out, 32) }
@@ -22,11 +24,14 @@ fn print_all(args: Words) {
     write(out, if is_string(v) { bytes_of(v) } else { shown_whole(v) })
   }
   write_byte(out, 10)
-  print(written_bytes(out))
+  written_bytes(out)
 }
 fn shown_whole(v: Value): Bytes { circles.count = 0; shown(v, 0, new_array(4), 0) }
 # The depth of the last object shown; and those that were found in themselves.
 kept shown_depth: Counter = new Counter { last: 0 }
+# What stands before the items of an array that shows a typed one.
+kept shown_title: Title = new Title { text: "" }
+object Title { var text: Bytes }
 kept circles: Array = new_array(2)
 fn circle_of(v: Object): Int {
   for i in 0 .. circles.count { if item(circles, i) == v { return i + 1; } }
@@ -57,6 +62,7 @@ fn quoted(s: String): Bytes {
 fn shown(v: Value, depth: Int, within: Array, indent: Int): Bytes {
   if v is Number { if v == 0.0 { if 1.0 / v < 0.0 { return "-0"; } } return number_bytes(v); }
   if is_string(v) { return quoted(flat(v)); }
+  if v is BigInt { return "{big_text(v, 10)}n"; }
   if v is Object {
     for i in 0 .. within.count { if item(within, i) == v { return "[Circular *{circle_of(v)}]"; } }
     return shown_object(v, depth, within, indent);
@@ -67,24 +73,52 @@ fn constructor_name(o: Object): Bytes {
   let at: Object? = o
   while at is Object {
     let found = own(at, name "constructor")
-    if found >= 0 and found & 8 == 0 { let c = at.fields[found >> 4]; if c is Function { return function_name(c); } }
+    if found >= 0 and found & 8 == 0 { let c = at.fields[found >> 4]; if c is Function { let n = function_name(c); return if n == "" { "Object" } else { n }; } }
     at = at.shape.proto
   }
   ""
 }
 fn shown_object(o: Object, depth: Int, within: Array, indent: Int): Bytes {
+  let proxied = proxy_of(o)
+  if proxied is Proxied { return if proxied.target is Object { shown(proxied.target, depth, within, indent) } else { "<Revoked Proxy>" }; }
+  if o is Typed {
+    let a = new_array(o.count)
+    for i in 0 .. o.count { push(a, typed_get(o, i)) }
+    let names = keys_of(o, false, false)
+    for i in o.count .. names.count { let k = key_of(item(names, i)); add_field(a, k, get_key(o, k, o), 7) }
+    let called = constructor_name(o)
+    let of = typed_name(o.how)
+    shown_title.text = if called == of { "{of}({o.count}) " } else { "{called}({o.count}) [{of}] " }
+    return shown_object(a, depth, within, indent);
+  }
+  if o is Buffer { return shown_buffer(o, depth, indent); }
+  if o is DataView {
+    let of = shown_buffer(o.buffer, depth + 1, indent + 2)
+    let gap = spaces(indent + 2)
+    return "DataView \{\n{gap}[byteLength]: {o.count},\n{gap}[byteOffset]: {o.start},\n{gap}[buffer]: {of}\n{spaces(indent)}\}";
+  }
   let class = constructor_name(o)
+  let title = shown_title.text
+  shown_title.text = ""
   let parts = new_array(8)
   let prefix = ""
   let open = "\{"
   let close = "\}"
   let listed_parts = 0
-  if o is Array { if class != "Array" { prefix = "{if class == "" { "[Array(" + "{o.count})]" } else { "{class}({o.count})" }} " } open = "["; close = "]" }
+  if o is Promise {
+    push(parts, string_of(if o.state == 0 { "<pending>" } else { let v = shown(o.value, depth + 1, within, indent + 2); if o.state == 2 { "<rejected> " + v } else { v } }))
+  }
+  if o is Array and title != "" { prefix = title; open = "["; close = "]" }
+  if o is Array and title == "" { if class != "Array" { prefix = "{if class == "" { "[Array({o.count}): null prototype]" } else { "{class}({o.count})" }} " } open = "["; close = "]" }
   if o is Arguments { prefix = "[Arguments] "; open = "["; close = "]" }
   if o is Function {
     let called = function_name(o)
     prefix = if called == "" or called == "anonymous" { "[Function (anonymous)]" } else { "[Function: {called}]" }
-    if o is Closure { if o.template.how >= 2 {
+    if o is Closure { if o.template.how > 3 {
+      let sort = if o.template.how == 4 { "GeneratorFunction" } else { if o.template.how == 5 { "AsyncFunction" } else { "AsyncGeneratorFunction" } }
+      prefix = "[{sort}{if called == "" { " (anonymous)" } else { ": {called}" }}]"
+    } }
+    if o is Closure { if o.template.how == 2 or o.template.how == 3 {
       let p = o.shape.proto
       let of = if p is Function { if p == function_prototype { "" } else { " extends {function_name(p)}" } } else { "" }
       prefix = "[class {if called == "" { "(anonymous)" } else { called }}{of}]"
@@ -96,14 +130,17 @@ fn shown_object(o: Object, depth: Int, within: Array, indent: Int): Bytes {
     if depth > 0 { prefix = indented(prefix, indent) }
   }
   if o is Boxed {
-    let sort = if is_string(o.value) { "String" } else { if o.value is Number { "Number" } else { if o.value is Symbol { "Symbol" } else { "Boolean" } } }
+    let sort = if is_string(o.value) { "String" } else { if o.value is Number { "Number" } else { if o.value is BigInt { "BigInt" } else { if o.value is Symbol { "Symbol" } else { "Boolean" } } } }
     prefix = "[{sort}: {shown(o.value, 0, within, 0)}]"
   }
-  if o is Date { prefix = "Date({number_bytes(o.time)})" }
+  if o is RegExp { prefix = regexp_text(o) }
+  if o is Date { prefix = if o.time != o.time { "Invalid Date" } else { iso_text(o.time) } }
   if o is Collection {
     if o.how > 1 { return "{class} \{ <items unknown> \}"; }
     prefix = "{class}({o.table.live}) "
   }
+  if o is Activation { prefix = "Object [{class_of(o)}] " }
+  if o is Promise { prefix = "{class} " }
   if o is Iterating { prefix = "Object [{class_of(o)}] " }
   if prefix == "" and not (o is Array) and class != "Object" {
     prefix = if class == "" { "[Object: null prototype] " } else { "{class} " }
@@ -114,7 +151,7 @@ fn shown_object(o: Object, depth: Int, within: Array, indent: Int): Bytes {
   let start = 0
   if o is Listed { while start < names.count and is_index(item(names, start)) { start = start + 1 } }
   let symbols = keys_of(o, false, true)
-  let bare = o is Function or o is Error or o is Boxed or o is Date
+  let bare = o is Function or o is Error or o is Boxed or o is Date or o is RegExp
   let cause = o is Error and own(o, name "cause") >= 0
   if bare and names.count + symbols.count == 0 and not cause { return prefix; }
   if o is Boxed { while start < names.count and is_index(item(names, start)) { start = start + 1 } if start == names.count { return prefix; } }
@@ -159,6 +196,26 @@ fn shown_object(o: Object, depth: Int, within: Array, indent: Int): Bytes {
   for i in 0 .. circles.count { if item(circles, i) == o { prefix = "<ref *{i + 1}> {prefix}" } }
   if parts.count == 0 { return "{prefix}{open}{close}"; }
   laid(parts, prefix + open, close, indent, listed_parts, o, depth)
+}
+fn shown_buffer(b: Buffer, depth: Int, indent: Int): Bytes {
+  let out = new_text()
+  write(out, "[Uint8Contents]: <")
+  let n = if b.length > 100 { 100 } else { b.length }
+  for i in 0 .. n {
+    if i > 0 { write_byte(out, 32) }
+    let x = b.data.u8[i]
+    let high = x >> 4
+    let low = x & 15
+    write_byte(out, if high < 10 { 48 + high } else { 87 + high })
+    write_byte(out, if low < 10 { 48 + low } else { 87 + low })
+  }
+  if b.length > n { write(out, " ... {b.length - n} more byte{if b.length - n > 1 { "s" } else { "" }}") }
+  write(out, ">")
+  let parts = new_array(2)
+  push(parts, written(out))
+  push(parts, string_of("[byteLength]: {b.length}"))
+  shown_depth.last = depth
+  laid(parts, "ArrayBuffer \{", "\}", indent, 0, b, depth)
 }
 fn is_index(v: Value): Truth { let k = key_of(v); k.index >= 0 }
 fn is_word(b: Bytes): Truth {

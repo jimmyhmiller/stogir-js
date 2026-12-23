@@ -1,6 +1,7 @@
 # The functions of arrays.
 native Array(this, args...) = array_made(array_shape, args)
 native new:Array(of, args...) = array_made(root(prototype_from(of)), args)
+native Array.get:@species(this) = this
 fn array_made(s: Shape, args: Words): Array {
   let a = array_of(args)
   a.shape = s
@@ -16,19 +17,30 @@ fn array_made(s: Shape, args: Words): Array {
   }
   a
 }
-native Array.isArray(this, v) = v is Array
-native Array.of(this, args...) = array_of(args)
-native Array.from(this, v, f) {
+native Array.isArray(this, v) = is_array(v)
+native Array.of(this, args...) = made_as(this, array_of(args))
+# The items of `a` in what `new of` makes, where that is not an array as all are.
+fn made_as(of: Value, a: Array): Value {
+  if of == native "Array" or not can_construct(of) { return a; }
+  let given = new_array(1)
+  push(given, real(a.count))
+  let made = object_from(make_of(of, given, of))
+  for i in 0 .. a.count { let x = item(a, i); define_key(made, key_of(real(i)), x, 7) }
+  set_key(made, name "length", real(a.count))
+  made
+}
+native Array.from(this, v, f, on) {
+  if not (f is Undefined or callable(f)) { error "TypeError: {quietly(f)} is not a function" }
   let out = new_array(4)
   if v is Undefined or v is Null { error "TypeError: {v} is not iterable" }
   let way = get_key(v, key_of_symbol(symbol_iterator), v)
-  if callable(way) { spread_into(out, v) } else {
+  if callable(way) { if v is Array { spread_into(out, v) } else { spread_by(out, v, way) } } else {
     let o = object_of(v)
     let n = length_of(o)
     for i in 0 .. n { let x = get_at(o, i, o); push(out, x) }
   }
-  if callable(f) { for i in 0 .. out.count { let x = call2(f, Undefined, item(out, i), real(i)); out.items[i] = x } }
-  out
+  if callable(f) { for i in 0 .. out.count { let x = call2(f, on, item(out, i), real(i)); out.items[i] = x } }
+  made_as(this, out)
 }
 # Where a function of an array is told to begin or end: from the end where it is less than 0.
 fn place_said(v: Value, n: Int, other: Int): Int {
@@ -39,13 +51,27 @@ fn place_said(v: Value, n: Int, other: Int): Int {
 }
 fn has_at(o: Object, i: Int): Truth {
   let at: Object? = o
-  while at is Object { if not (own_at(at, i) is none) { return true; } at = at.shape.proto }
+  while at is Object {
+    if not (own_at(at, i) is none) { return true; }
+    if at.shape.loose is Dictionary { let p = proxy_of(at); if p is Proxied { return proxy_has(p, key_of(real(i))); } }
+    at = at.shape.proto
+  }
   false
 }
 fn plain_items(a: Value): Truth { if a is Array { return a.more is none; } false }
 fn put_length(o: Object, n: Int) { set_key(o, name "length", real(n)) }
 
 native Array.prototype.push(this, args...) {
+  if args.count == 1 and this is Array {
+    if this.more is none and this.count < this.items.room {
+      let n = this.count
+      this.items[n] = args[0]
+      this.count = n + 1
+      real(n + 1)
+    } else { pushed(this, args) }
+  } else { pushed(this, args) }
+}
+fn pushed(this: Value, args: Words): Value {
   if this is Array { if this.more is none { for i in 0 .. args.count { push(this, args[i]) } return real(this.count); } }
   let o = object_of(this)
   let n = length_of(o)
@@ -54,6 +80,15 @@ native Array.prototype.push(this, args...) {
   real(n + args.count)
 }
 native Array.prototype.pop(this) {
+  if this is Array {
+    if this.more is none and this.count > 0 {
+      let n = this.count - 1
+      let v = this.items[n]
+      if v is none { popped(this) } else { this.items[n] = none; this.count = n; v }
+    } else { popped(this) }
+  } else { popped(this) }
+}
+fn popped(this: Value): Value {
   if this is Array {
     if this.more is none {
       if this.count == 0 { return Undefined; }
@@ -112,10 +147,21 @@ native Array.prototype.slice(this, from, to) {
   let n = length_of(o)
   let start = place_said(from, n, 0)
   let end = place_said(to, n, n)
-  let out = new_array(if end > start { end - start } else { 0 })
-  if o is Array { if o.more is none and end <= o.count { for i in start .. end { out.items[i - start] = o.items[i] } if end > start { out.count = end - start } return out; } }
-  for i in start .. end { if has_at(o, i) { let v = get_at(o, i, o); set_at(out, i - start, v) } }
-  if end > start { set_length(out, real(end - start)) }
+  let count = if end > start { end - start } else { 0 }
+  part_of(o, start, count)
+}
+# `count` items of `o` from the one at `start`, in an array of the kind `o` is.
+fn part_of(o: Object, start: Int, count: Int): Value {
+  let out = array_like(o, real(count))
+  if o is Array { if out is Array { if o.more is none and out.more is none and out.count == 0 and start + count <= o.count and out.items.room >= count {
+    for i in 0 .. count { out.items[i] = o.items[start + i] }
+    out.count = count
+    return out;
+  } } }
+  if out is Object {
+    for i in 0 .. count { if has_at(o, start + i) { let v = get_at(o, start + i, o); define_key(out, key_of(real(i)), v, 7) } }
+    put_length(out, count)
+  }
   out
 }
 native Array.prototype.splice(this, from, removed, args...) {
@@ -125,9 +171,7 @@ native Array.prototype.splice(this, from, removed, args...) {
   let gone = n - start
   if from is Undefined and removed is Undefined and args.count == 0 { gone = 0 }
   if not (removed is Undefined) { let x = whole_of(removed); gone = if x < 0.0 { 0 } else { if x > real(n - start) { n - start } else { whole(x) } } }
-  let out = new_array(gone)
-  for i in 0 .. gone { if has_at(o, start + i) { let v = get_at(o, start + i, o); set_at(out, i, v) } }
-  if gone > 0 { set_length(out, real(gone)) }
+  let out = part_of(o, start, gone)
   let end = n - gone + args.count
   if args.count > gone { if o is Array { set_length(o, real(end)) } }
   if args.count != gone { move_items(o, start + gone, start + args.count, n - start - gone) }
@@ -137,12 +181,35 @@ native Array.prototype.splice(this, from, removed, args...) {
   out
 }
 native Array.prototype.concat(this, args...) {
-  let out = new_array(8)
-  add_items(out, object_of(this))
-  for i in 0 .. args.count { add_items(out, args[i]) }
+  let o = object_of(this)
+  let out = array_like(o, 0.0)
+  if out is Array { if out.more is none and out.count == 0 {
+    add_items(out, o)
+    for i in 0 .. args.count { add_items(out, args[i]) }
+    return out;
+  } }
+  let all = new_array(8)
+  add_items(all, o)
+  for i in 0 .. args.count { add_items(all, args[i]) }
+  if out is Object {
+    for i in 0 .. all.count { let v = own_at(all, i); if not (v is none) { define_key(out, key_of(real(i)), v, 7) } }
+    put_length(out, all.count)
+  }
   out
 }
 fn add_items(out: Array, v: Value) {
+  if not (v is Object) { push(out, v); return; }
+  # What an object says of itself comes first; else it is whether it is an array.
+  let said = get_key(v, key_of_symbol(symbol_spreadable), v)
+  let spread = if said is Undefined { is_array(v) } else { truth(said) }
+  if not spread { push(out, v); return; }
+  if not (v is Array) {
+    let n = length_of(v)
+    let from = out.count
+    for i in 0 .. n { if has_at(v, i) { let x = get_at(v, i, v); if out.count < from + i { set_far_count(out, from + i) } push(out, x) } }
+    if out.count < from + n { set_far_count(out, from + n) }
+    return;
+  }
   if v is Array {
     for i in 0 .. v.count { if v.items[i] is none and v.more is none { set_far_count(out, out.count + 1) } else { let x = get_at(v, i, v); push(out, x) } }
     return;
@@ -179,7 +246,30 @@ native Array.prototype.toString(this) {
   if callable(f) { return call0(f, o); }
   string_of("[object {class_of(o)}]")
 }
-native Array.prototype.toLocaleString(this) = joined(object_of(this), ",")
+# Each item as its own way has it.
+native Array.prototype.toLocaleString(this, locales, options) {
+  let o = object_of(this)
+  for i in 0 .. being_joined.count { if item(being_joined, i) == o { return no_text; } }
+  let all = new_array(length_of(o))
+  push(being_joined, o)
+  let r = try joined_here(o, all, locales, options) catch e { being_joined.count = being_joined.count - 1; error e }
+  being_joined.count = being_joined.count - 1
+  r
+}
+fn joined_here(o: Object, all: Array, locales: Value, options: Value): Value {
+  for i in 0 .. length_of(o) {
+    let v = get_at(o, i, o)
+    let t: Value = no_text
+    if not (v is Undefined or v is Null) {
+      let f = get_value(v, string_of("toLocaleString"))
+      if not callable(f) { error "TypeError: {quietly(f)} is not a function" }
+      let given = call2(f, v, locales, options)
+      t = text_of(given)
+    }
+    push(all, t)
+  }
+  joined_whole(all, ",")
+}
 native Array.prototype.reverse(this) {
   let o = object_of(this)
   let n = length_of(o)
@@ -187,8 +277,17 @@ native Array.prototype.reverse(this) {
     for i in 0 .. n >> 1 { let v = o.items[i]; o.items[i] = o.items[n - 1 - i]; o.items[n - 1 - i] = v }
     return o;
   } }
-  for i in 0 .. n >> 1 { let a = get_at(o, i, o); let b = get_at(o, n - 1 - i, o); set_at(o, i, b); set_at(o, n - 1 - i, a) }
+  for i in 0 .. n >> 1 { swap_items(o, i, n - 1 - i) }
   o
+}
+# What is not there is not there either after.
+fn swap_items(o: Object, i: Int, j: Int) {
+  let is_a = has_at(o, i)
+  let a = if is_a { get_at(o, i, o) } else { Undefined }
+  let is_b = has_at(o, j)
+  let b = if is_b { get_at(o, j, o) } else { Undefined }
+  if is_b { set_at(o, i, b) } else { if is_a { delete_key(o, key_of(real(i))) } }
+  if is_a { set_at(o, j, a) } else { if is_b { delete_key(o, key_of(real(j))) } }
 }
 native Array.prototype.indexOf(this, v, from) {
   let o = object_of(this)
@@ -225,117 +324,29 @@ native Array.prototype.fill(this, v, from, to) {
   for i in start .. end { set_at(o, i, v) }
   o
 }
-fn wanted_function(f: Value): Value { if callable(f) { return f; } error "TypeError: {quietly(f)} is not a function" }
-native Array.prototype.forEach(this, f, on) {
-  let o = object_of(this)
-  let n = length_of(o)
-  wanted_function(f)
-  for i in 0 .. n { if has_at(o, i) { let v = get_at(o, i, o); call3(f, on, v, real(i), o) } }
-  Undefined
+fn wanted_function(f: Value): Value {
+  if callable(f) { return f; }
+  if f is Undefined { error "TypeError: undefined is not a function" }
+  if f is Object or f is Symbol or f is BigInt { error "TypeError: {type_of(f).bytes} is not a function" }
+  error "TypeError: {type_of(f).bytes} {quietly(f)} is not a function"
 }
-native Array.prototype.map(this, f, on) {
-  let o = object_of(this)
-  let n = length_of(o)
-  wanted_function(f)
-  let out = new_array(n)
-  for i in 0 .. n { if has_at(o, i) { let v = get_at(o, i, o); let x = call3(f, on, v, real(i), o); set_at(out, i, x) } }
-  if out.count < n { set_length(out, real(n)) }
-  out
-}
-native Array.prototype.filter(this, f, on) {
-  let o = object_of(this)
-  let n = length_of(o)
-  wanted_function(f)
-  let out = new_array(4)
-  for i in 0 .. n { if has_at(o, i) { let v = get_at(o, i, o); let x = call3(f, on, v, real(i), o); if truth(x) { push(out, v) } } }
-  out
-}
-native Array.prototype.some(this, f, on) {
-  let o = object_of(this)
-  let n = length_of(o)
-  wanted_function(f)
-  for i in 0 .. n { if has_at(o, i) { let v = get_at(o, i, o); let x = call3(f, on, v, real(i), o); if truth(x) { return True; } } }
-  False
-}
-native Array.prototype.every(this, f, on) {
-  let o = object_of(this)
-  let n = length_of(o)
-  wanted_function(f)
-  for i in 0 .. n { if has_at(o, i) { let v = get_at(o, i, o); let x = call3(f, on, v, real(i), o); if not truth(x) { return False; } } }
-  True
-}
-# The place of the first that `f` says yes to, or -1; from the end where `back`.
-fn found_by(o: Object, f: Value, on: Value, back: Truth): Int {
-  let n = length_of(o)
-  wanted_function(f)
-  for j in 0 .. n {
-    let i = if back { n - 1 - j } else { j }
-    let v = get_at(o, i, o)
-    let x = call3(f, on, v, real(i), o)
-    if truth(x) { return i; }
-  }
-  -1
-}
-native Array.prototype.find(this, f, on) { let o = object_of(this); let i = found_by(o, f, on, false); if i < 0 { Undefined } else { get_at(o, i, o) } }
-native Array.prototype.findIndex(this, f, on) { let o = object_of(this); real(found_by(o, f, on, false)) }
-native Array.prototype.findLast(this, f, on) { let o = object_of(this); let i = found_by(o, f, on, true); if i < 0 { Undefined } else { get_at(o, i, o) } }
-native Array.prototype.findLastIndex(this, f, on) { let o = object_of(this); real(found_by(o, f, on, true)) }
-native Array.prototype.reduce(this, f, args...) {
-  let o = object_of(this)
-  let n = length_of(o)
-  wanted_function(f)
-  let i = 0
-  let r: Value = Undefined
-  if args.count > 0 { r = args[0] } else {
-    while i < n and not has_at(o, i) { i = i + 1 }
-    if i >= n { error "TypeError: Reduce of empty array with no initial value" }
-    r = get_at(o, i, o)
-    i = i + 1
-  }
-  while i < n { if has_at(o, i) { let v = get_at(o, i, o); r = call4(f, Undefined, r, v, real(i), o) } i = i + 1 }
-  r
-}
-native Array.prototype.reduceRight(this, f, args...) {
-  let o = object_of(this)
-  let i = length_of(o)
-  wanted_function(f)
-  let r: Value = Undefined
-  if args.count > 0 { r = args[0] } else {
-    while i > 0 and not has_at(o, i - 1) { i = i - 1 }
-    if i == 0 { error "TypeError: Reduce of empty array with no initial value" }
-    i = i - 1
-    r = get_at(o, i, o)
-  }
-  while i > 0 { i = i - 1; if has_at(o, i) { let v = get_at(o, i, o); r = call4(f, Undefined, r, v, real(i), o) } }
-  r
-}
-fn flattened_into(out: Array, o: Object, depth: Float) {
-  let n = length_of(o)
+fn flattened_into(out: Array, o: Object, n: Int, depth: Float) {
   for i in 0 .. n {
     if has_at(o, i) {
       let v = get_at(o, i, o)
-      if v is Array and depth >= 1.0 { flattened_into(out, v, depth - 1.0) } else { push(out, v) }
+      if is_array(v) and depth >= 1.0 { flattened_into(out, v, length_of(v), depth - 1.0) } else { push(out, v) }
     }
   }
 }
 native Array.prototype.flat(this, depth) {
-  let d = if depth is Undefined { 1.0 } else { whole_of(depth) }
-  let out = new_array(4)
-  flattened_into(out, object_of(this), d)
-  out
-}
-native Array.prototype.flatMap(this, f, on) {
   let o = object_of(this)
   let n = length_of(o)
-  wanted_function(f)
-  let out = new_array(4)
-  for i in 0 .. n {
-    if has_at(o, i) {
-      let v = get_at(o, i, o)
-      let x = call3(f, on, v, real(i), o)
-      if x is Array { flattened_into(out, x, 0.0) } else { push(out, x) }
-    }
-  }
+  let d = if depth is Undefined { 1.0 } else { whole_of(depth) }
+  let out = array_like(o, 0.0)
+  if out is Array { flattened_into(out, o, n, d); return out; }
+  let all = new_array(4)
+  flattened_into(all, o, n, d)
+  if out is Object { for i in 0 .. all.count { let v = item(all, i); define_key(out, key_of(real(i)), v, 7) } }
   out
 }
 native Array.prototype.copyWithin(this, to, from, end) {
@@ -353,25 +364,6 @@ native Array.prototype.values(this) = iterating(object_of(this), 0)
 native Array.prototype.entries(this) = iterating(object_of(this), 2)
 
 # ---- in order ----------------------------------------------------------------------------------------------
-native Array.prototype.sort(this, f) {
-  if not (f is Undefined or callable(f)) { error "TypeError: The comparison function must be either a function or undefined" }
-  let o = object_of(this)
-  let n = length_of(o)
-  let all = new_array(n)
-  let missing = 0
-  for i in 0 .. n { if has_at(o, i) { let v = get_at(o, i, o); if v is Undefined { missing = missing + 1 } else { push(all, v) } } }
-  sort_items(all, f)
-  for i in 0 .. all.count { set_at(o, i, item(all, i)) }
-  for i in all.count .. all.count + missing { set_at(o, i, Undefined) }
-  for i in all.count + missing .. n { delete_key(o, key_of(real(i))) }
-  o
-}
-native Array.prototype.toSorted(this, f) {
-  if not (f is Undefined or callable(f)) { error "TypeError: The comparison function must be either a function or undefined" }
-  let all = listed_copy(this)
-  sort_items(all, f)
-  all
-}
 native Array.prototype.toReversed(this) { let a = listed_copy(this); let out = new_array(a.count); for i in 0 .. a.count { push(out, item(a, a.count - 1 - i)) } out }
 native Array.prototype.with(this, i, v) {
   let a = listed_copy(this)
@@ -408,6 +400,7 @@ fn sort_items(a: Array, f: Value) {
 # Whether `b` is to be before `a`.
 fn before(a: Value, b: Value, f: Value): Truth {
   if f is Undefined { return bytes_of(b) < bytes_of(a); }
+  if f is True { return compared(b, a) == -1; }
   if f is Null { if a is Array { if b is Array { return bytes_of(item(b, 0)) < bytes_of(item(a, 0)); } } return false; }
   let r = call2(f, Undefined, a, b)
   if r is Number { return r > 0.0; }
@@ -441,3 +434,72 @@ fn sort_between(a: Array, spare: Array, from: Int, to: Int, f: Value) {
   }
   while i < middle { a.items[k] = spare.items[i]; i = i + 1; k = k + 1 }
 }
+
+# ---- what library.js is written with -------------------------------------------------------------------------------
+# The functions that call others are programs themselves, so that they are compiled with what they call.
+fn define_written() {
+  let t = new_text()
+  write_byte(t, 3)
+  let all = made_of_text_as(t, file "library.js")
+  if all is Object {
+    let names = keys_of(all, false, false)
+    for i in 0 .. names.count { let k = key_of(item(names, i)); let f = get_key(all, k, all); if f is Function { dress(f); define_key(f, name "name", last_name(k.text), 4) } define_native(k.text.bytes, f) }
+  }
+}
+op AsObject(v) | v: Object => v
+               | => object_of(v)
+op Length(o) | o: Array => real(o.count)
+             | => real(length_of(object_of(o)))
+op Wanted(f) | f: Closure => f
+             | => wanted_function(f)
+op Comparator(f)
+  | f: Closure => f
+  | => { if not (f is Undefined or callable(f)) { error "TypeError: The comparison function must be either a function or undefined: {quietly(f)}" } f }
+op NothingToReduce() | error "TypeError: Reduce of empty array with no initial value"
+# An array of the kind `o` is, to put so many in.
+op ArrayLike(o, n)
+  | o: Array, o.shape == array_shape, n: Number, n < 65536.0 => new_array(whole(n))
+  | => array_like(o, number_of(n))
+fn array_like(o: Value, n: Float): Value {
+  if not is_array(o) { return array_of_length(n); }
+  let c = get_key(o, name "constructor", o)
+  if c is Object { let of = get_key(c, key_of_symbol(symbol_species), c); c = if of is Null { Undefined } else { of } }
+  if c is Undefined or c == native "Array" { return array_of_length(n); }
+  let given = new_array(1)
+  push(given, n)
+  if not can_construct(c) { error "TypeError: object.constructor[Symbol.species] is not a constructor" }
+  make_of(c, given, c)
+}
+fn array_of_length(n: Float): Array {
+  if n > 4294967295.0 { error "RangeError: Invalid array length" }
+  new_array(if n < 65536.0 { whole(n) } else { 16 })
+}
+# An item that is new, as what is defined and not as what is set.
+op PutNew(a, i, v)
+  | a: Array, i: Number, at = whole(i), at == a.count, a.more is none, at < a.items.room => { a.items[at] = v; a.count = at + 1; v }
+  | a: Object => { let k = key_of(i); define_key(a, k, v, 7); v }
+  | error "TypeError: only an object is put into (this is a mistake of the library)"
+op Lengthen(a, n)
+  | a: Array, n: Number, real(a.count) == n => a
+  | a: Array, n: Number => { if real(a.count) < n { set_length(a, n) } a }
+  | => a
+op Flatten(a, v) | a: Array => { if v is Object { if is_array(v) { flattened_into(a, v, length_of(v), 0.0) } else { push(a, v) } } else { push(a, v) } a }
+                 | error "TypeError: only an array is put into (this is a mistake of the library)"
+# The items there are, without those that are undefined; and how they go back, those after them.
+op Present(o, long) | o: Object, long: Number => {
+  let n = whole(long)
+  let all = new_array(n)
+  for i in 0 .. n { if has_at(o, i) { let v = get_at(o, i, o); if not (v is Undefined) { push(all, v) } } }
+  all
+}             | error "TypeError: only an object has items (this is a mistake of the library)"
+op Sorted(a) | a: Array => { sort_items(a, Undefined); a }
+             | error "TypeError: only an array is sorted (this is a mistake of the library)"
+# `n`: how many of what there was were undefined.
+op PutBack(o, a, n, all) | o: Object, a: Array, n: Number, all: Number => {
+  let long = whole(all)
+  for i in 0 .. a.count { set_at(o, i, item(a, i)) }
+  let end = a.count + whole(n)
+  for i in a.count .. end { set_at(o, i, Undefined) }
+  for i in end .. long { delete_key(o, key_of(real(i))) }
+  o
+}                   | error "TypeError: only an object has items (this is a mistake of the library)"

@@ -1,0 +1,1 @@
+let n = 200000, p = new Uint8Array(n + 1), c = 0; for (let r = 0; r < 50; r++) { p.fill(1); c = 0; for (let i = 2; i <= n; i++) if (p[i]) { c++; for (let j = i * 2; j <= n; j += i) p[j] = 0; } } let f = new Float64Array(1000); for (let r = 0; r < 6000; r++) for (let i = 1; i < 1000; i++) f[i] = f[i - 1] * 0.5 + i; console.log(c, f[999]);

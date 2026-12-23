@@ -32,7 +32,7 @@ fn error_sort_of(k: Key): Object {
 fn new_error(p: Object, message: Value): Error {
   let e = new Error { shape: root(p), fields: array [Value; 2], more: none }
   let sort = own_text(p, name "name")
-  add_field(e, name "stack", string_of("{sort}{if units_of(message) > 0 { ": " } else { "" }}{bytes_of(message)}{trace()}"), 5)
+  add_field(e, name "stack", string_of("{sort}{if units_of(message) > 0 { ": " } else { "" }}{if message is Undefined { "" } else { bytes_of(message) }}{trace()}"), 5)
   if not (message is Undefined) { add_field(e, name "message", message, 5) }
   e
 }

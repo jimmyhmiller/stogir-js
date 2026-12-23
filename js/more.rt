@@ -1,0 +1,606 @@
+# The rest of the library: the newer functions of the classes, those of old programs, texts as addresses
+# and as base 64, copies of whole structures, and functions that go through what they are given one by one.
+
+# ---- the console ------------------------------------------------------------------------------------------------------
+native console.debug(this, args...) { print_all(args); Undefined }
+native console.error(this, args...) { print_error(line_of(args)); Undefined }
+native console.warn(this, args...) { print_error(line_of(args)); Undefined }
+native console.trace(this, args...) { print_error("Trace: {line_of(args)}"); Undefined }
+native console.assert(this, fine, args...) {
+  if truth(fine) { return Undefined; }
+  if args.count == 0 { print_error("Assertion failed\n") } else { print_error("Assertion failed: {line_of(args)}") }
+  Undefined
+}
+native console.group(this, args...) { if args.count > 0 { print_all(args) } Undefined }
+native console.groupEnd(this) = Undefined
+kept clocks: Object = bare_object(rooted(none))
+native console.time(this, n) { let k = clock_key(n); define_key(clocks, k, seconds() * 1000.0, 7); Undefined }
+native console.timeEnd(this, n) { let k = clock_key(n); clock_said(k); delete_key(clocks, k); Undefined }
+native console.timeLog(this, n) { clock_said(clock_key(n)); Undefined }
+fn clock_key(n: Value): Key { if n is Undefined { return name "default"; } key_of(n) }
+fn clock_said(k: Key) {
+  let from = get_key(clocks, k, clocks)
+  if from is Number { print("{k}: {written_number("%.3f", seconds() * 1000.0 - from)}ms\n") }
+}
+
+# ---- arrays, objects and maps ---------------------------------------------------------------------------------------------
+native Array.prototype.toSpliced(this, start, removed, args...) {
+  let a = listed_copy(this)
+  let from = place_said(start, a.count, 0)
+  let gone = if removed is Undefined { if start is Undefined { 0 } else { a.count - from } } else { count_said(removed, a.count - from) }
+  let out = new_array(a.count - gone + args.count)
+  for i in 0 .. from { push(out, item(a, i)) }
+  for i in 0 .. args.count { push(out, args[i]) }
+  for i in from + gone .. a.count { push(out, item(a, i)) }
+  out
+}
+fn count_said(v: Value, most: Int): Int { let x = whole_of(v); if x < 0.0 { 0 } else { if x > real(most) { most } else { whole(x) } } }
+native Object.groupBy(this, v, f) {
+  let groups = grouped(v, f)
+  let out = bare_object(nothing_shape)
+  for i in 0 .. groups.count { let k = groups.keys[i]; if not (k is none) { define_key(out, key_of(k), groups.values[i], 7) } }
+  out
+}
+native Map.groupBy(this, v, f) { let groups = grouped_values(v, f); let c = new_collection(map_prototype, 0); c.table = groups; c }
+fn grouped(v: Value, f: Value): Hash = grouped_by(v, f, true)
+fn grouped_values(v: Value, f: Value): Hash = grouped_by(v, f, false)
+fn grouped_by(v: Value, f: Value, as_keys: Truth): Hash {
+  if v is Undefined or v is Null { error "TypeError: {v} is not iterable" }
+  wanted_function(f)
+  let all = new_array(8)
+  spread_into(all, v)
+  let out = new_hash()
+  for i in 0 .. all.count {
+    let given = call2(f, Undefined, item(all, i), real(i))
+    let k = if as_keys { let key = key_of(given); value_of_key(key) } else { given }
+    let there = hash_get(out, k)
+    if there is Array { push(there, item(all, i)) } else { let a = new_array(4); push(a, item(all, i)); hash_put(out, k, a) }
+  }
+  out
+}
+native Map.prototype.getOrInsert(this, k, v) {
+  let h = table_in(this, 0, "Map.prototype.getOrInsert")
+  let there = hash_get(h, k)
+  if there is none { hash_put(h, k, v); return v; }
+  there
+}
+native Map.prototype.getOrInsertComputed(this, k, f) {
+  let h = table_in(this, 0, "Map.prototype.getOrInsertComputed")
+  wanted_function(f)
+  let there = hash_get(h, k)
+  if not (there is none) { return there; }
+  let v = call1(f, Undefined, k)
+  hash_put(h, k, v)
+  v
+}
+native Object.prototype.__defineGetter__(this, k, f) { let o = object_of(this); wanted_function(f); let key = key_of(k); define_accessor(o, key, f, Unset, 6); Undefined }
+native Object.prototype.__defineSetter__(this, k, f) { let o = object_of(this); wanted_function(f); let key = key_of(k); define_accessor(o, key, Unset, f, 6); Undefined }
+native Object.prototype.__lookupGetter__(this, k) { let o = object_of(this); let key = key_of(k); accessor_part(o, key, true) }
+native Object.prototype.__lookupSetter__(this, k) { let o = object_of(this); let key = key_of(k); accessor_part(o, key, false) }
+fn accessor_part(o: Object, k: Key, getter: Truth): Value {
+  let at: Object? = o
+  while at is Object {
+    let d = description_of(at, k)
+    if d is Object { return get_key(d, if getter { name "get" } else { name "set" }, d); }
+    at = parent_of(at)
+  }
+  Undefined
+}
+
+# What a function of sets takes for the other: anything with a size, and ways to ask and to go through it.
+object Other { of: Value, size: Float, has: Value, keys: Value }
+fn other_set(v: Value): Other {
+  if not (v is Object) { error "TypeError: {quietly(v)} is not an object" }
+  let size = get_key(v, name "size", v)
+  let n = number_of(size)
+  if n != n { error "TypeError: The .size property is NaN" }
+  if n < 0.0 { error "RangeError: '{number_bytes(n)}' is an invalid size" }
+  let has = get_key(v, name "has", v)
+  if not callable(has) { error "TypeError: The 'has' property must be a function" }
+  let keys = get_key(v, name "keys", v)
+  if not callable(keys) { error "TypeError: The 'keys' property must be a function" }
+  new Other { of: v, size: whole_number(n), has: has, keys: keys }
+}
+fn other_has(o: Other, v: Value): Truth { let r = call1(o.has, o.of, v); truth(r) }
+fn other_keys(o: Other): Array {
+  let it = call0(o.keys, o.of)
+  if not (it is Object) { error "TypeError: {quietly(it)} is not an object" }
+  let out = new_array(8)
+  if it is Iterating and it.shape == iterating_shape { let x = next_of(it); while not (x is Unset) { push(out, x); x = next_of(it) } return out; }
+  let next = get_key(it, name "next", it)
+  let g = new Going { over: it, next: next, at: 0, done: false }
+  let x = next_said(g)
+  while not (x is Unset) { push(out, x); x = next_said(g) }
+  out
+}
+fn set_of(h: Hash): Collection {
+  let c = new_collection(set_prototype, 1)
+  for i in 0 .. h.count { let k = h.keys[i]; if not (k is none) { hash_put(c.table, k, k) } }
+  c
+}
+native Set.prototype.union(this, other) {
+  let h = table_in(this, 1, "Set.prototype.union")
+  let o = other_set(other)
+  let more = other_keys(o)
+  let c = set_of(h)
+  for i in 0 .. more.count { hash_put(c.table, item(more, i), item(more, i)) }
+  c
+}
+native Set.prototype.intersection(this, other) {
+  let h = table_in(this, 1, "Set.prototype.intersection")
+  let o = other_set(other)
+  let c = new_collection(set_prototype, 1)
+  if real(h.live) <= o.size {
+    let i = 0
+    while i < h.count { let k = h.keys[i]; if not (k is none) { if other_has(o, k) { hash_put(c.table, k, k) } } i = i + 1 }
+    return c;
+  }
+  let more = other_keys(o)
+  for i in 0 .. more.count { let k = item(more, i); if hash_place(h, k) >= 0 { hash_put(c.table, k, k) } }
+  c
+}
+native Set.prototype.difference(this, other) {
+  let h = table_in(this, 1, "Set.prototype.difference")
+  let o = other_set(other)
+  let c = set_of(h)
+  if real(h.live) <= o.size {
+    let i = 0
+    while i < h.count { let k = h.keys[i]; if not (k is none) { if other_has(o, k) { hash_remove(c.table, k) } } i = i + 1 }
+    return c;
+  }
+  let more = other_keys(o)
+  for i in 0 .. more.count { hash_remove(c.table, item(more, i)) }
+  c
+}
+native Set.prototype.symmetricDifference(this, other) {
+  let h = table_in(this, 1, "Set.prototype.symmetricDifference")
+  let o = other_set(other)
+  let more = other_keys(o)
+  let c = set_of(h)
+  for i in 0 .. more.count { let k = item(more, i); if hash_place(h, k) >= 0 { hash_remove(c.table, k) } else { hash_put(c.table, k, k) } }
+  c
+}
+native Set.prototype.isSubsetOf(this, other) {
+  let h = table_in(this, 1, "Set.prototype.isSubsetOf")
+  let o = other_set(other)
+  if real(h.live) > o.size { return False; }
+  let i = 0
+  while i < h.count { let k = h.keys[i]; if not (k is none) { if not other_has(o, k) { return False; } } i = i + 1 }
+  True
+}
+native Set.prototype.isSupersetOf(this, other) {
+  let h = table_in(this, 1, "Set.prototype.isSupersetOf")
+  let o = other_set(other)
+  if real(h.live) < o.size { return False; }
+  let more = other_keys(o)
+  for i in 0 .. more.count { if hash_place(h, item(more, i)) < 0 { return False; } }
+  True
+}
+native Set.prototype.isDisjointFrom(this, other) {
+  let h = table_in(this, 1, "Set.prototype.isDisjointFrom")
+  let o = other_set(other)
+  if real(h.live) <= o.size {
+    let i = 0
+    while i < h.count { let k = h.keys[i]; if not (k is none) { if other_has(o, k) { return False; } } i = i + 1 }
+    return True;
+  }
+  let more = other_keys(o)
+  for i in 0 .. more.count { if hash_place(h, item(more, i)) >= 0 { return False; } }
+  True
+}
+
+# ---- what is held weakly -----------------------------------------------------------------------------------------------------
+# What a WeakRef has is held as any other; so nothing is ever cleaned up after, as a program may find.
+object WeakRef is Object { of: Value }
+kept weakref_prototype: Object = new_object(object_prototype)
+native WeakRef(this) { error "TypeError: Constructor WeakRef requires 'new'" }
+native new:WeakRef(of, v) {
+  if not (v is Object or v is Symbol) { error "TypeError: Invalid value used in WeakRef" }
+  new WeakRef { shape: root(prototype_from(of)), fields: array [Value; 0], more: none, of: v }
+}
+native WeakRef.prototype.deref(this) { if this is WeakRef { return this.of; } error "TypeError: Method WeakRef.prototype.deref called on incompatible receiver {quietly(this)}" }
+native FinalizationRegistry(this) { error "TypeError: Constructor FinalizationRegistry requires 'new'" }
+native new:FinalizationRegistry(of, f) {
+  if not callable(f) { error "TypeError: FinalizationRegistry: cleanup must be callable" }
+  bare_object(root(prototype_from(of)))
+}
+native FinalizationRegistry.prototype.register(this, v) = Undefined
+native FinalizationRegistry.prototype.unregister(this, v) = False
+
+# ---- numbers, symbols, promises ----------------------------------------------------------------------------------------------
+native Math.asinh(this, v) = number_asinh(number_of(v))
+native Math.acosh(this, v) = number_acosh(number_of(v))
+native Math.atanh(this, v) {
+  let x = number_of(v)
+  let y = if x < 0.0 { -x } else { x }
+  if y < 0.5 { return number_atanh(x); }
+  let r = number_log1p(2.0 * y / (1.0 - y)) / 2.0
+  if x < 0.0 { -r } else { r }
+}
+native Symbol.keyFor(this, s) {
+  if not (s is Symbol) { error "TypeError: {quietly(s)} is not a symbol" }
+  let there = hash_get(symbols_for, s.description)
+  if there is Symbol { if there == s { return s.description; } }
+  Undefined
+}
+native Promise.try(this, f, args...) {
+  if not (this is Object) { error "TypeError: Promise.try called on non-object" }
+  let way = capability(this)
+  let given = array [Value; args.count]
+  for i in 0 .. args.count { given[i] = args[i] }
+  try tried(way, f, given) catch e { settle_with(way, true, e); Undefined }
+  promise_in(way)
+}
+fn tried(way: Value, f: Value, given: [Value]): Value { let v = again Call(f, Undefined, given...); settle_with(way, false, v); Undefined }
+
+# ---- texts -------------------------------------------------------------------------------------------------------------------------
+native String.prototype.trimLeft(this) { let s = text_this(this, "trimLeft"); trimmed(s, trimmed_from(s.bytes), s.bytes.length) }
+native String.prototype.trimRight(this) { let s = text_this(this, "trimRight"); trimmed(s, 0, trimmed_to(s.bytes, 0)) }
+native String.prototype.isWellFormed(this) { let s = text_this(this, "isWellFormed"); whole_bytes(s.bytes) == s.bytes }
+native String.prototype.toWellFormed(this) { let s = text_this(this, "toWellFormed"); string_of(whole_bytes(s.bytes)) }
+fn in_tag(v: Value, tag: Bytes, says: Bytes, with: Value): Value {
+  let s = text_this(v, tag)
+  let short = if says == "" { "" } else { let t = text_of(with); " {says}=\"{all_replaced(t.bytes, 34, "&quot;")}\"" }
+  string_of("<{tag}{short}>{s.bytes}</{tag}>")
+}
+fn all_replaced(t: Bytes, byte: Int, by: Bytes): Bytes {
+  let out = new_text()
+  for i in 0 .. t.length { if t[i] == byte { write(out, by) } else { write_byte(out, t[i]) } }
+  written_bytes(out)
+}
+native String.prototype.anchor(this, n) = in_tag(this, "a", "name", n)
+native String.prototype.big(this) = in_tag(this, "big", "", Undefined)
+native String.prototype.blink(this) = in_tag(this, "blink", "", Undefined)
+native String.prototype.bold(this) = in_tag(this, "b", "", Undefined)
+native String.prototype.fixed(this) = in_tag(this, "tt", "", Undefined)
+native String.prototype.fontcolor(this, c) = in_tag(this, "font", "color", c)
+native String.prototype.fontsize(this, n) = in_tag(this, "font", "size", n)
+native String.prototype.italics(this) = in_tag(this, "i", "", Undefined)
+native String.prototype.link(this, n) = in_tag(this, "a", "href", n)
+native String.prototype.small(this) = in_tag(this, "small", "", Undefined)
+native String.prototype.strike(this) = in_tag(this, "strike", "", Undefined)
+native String.prototype.sub(this) = in_tag(this, "sub", "", Undefined)
+native String.prototype.sup(this) = in_tag(this, "sup", "", Undefined)
+native RegExp.escape(this, v) {
+  if not is_string(v) { error "TypeError: {quietly(v)} is not a string" }
+  let t = bytes_of(v)
+  let out = new_text()
+  for i in 0 .. t.length {
+    let c = t[i]
+    let word = digit_value(c) >= 0
+    if i == 0 and word { write(out, "\\x"); write_hex(out, c) } else {
+      if word or c == 95 or c > 127 { write_byte(out, c) } else {
+        if find_byte("^$\\.*+?()[]\{\}|/", c, 0) >= 0 { write_byte(out, 92); write_byte(out, c) } else {
+          if c == 10 { write(out, "\\n") } else { if c == 9 { write(out, "\\t") } else { if c == 13 { write(out, "\\r") } else { if c == 11 { write(out, "\\v") } else { if c == 12 { write(out, "\\f") } else {
+            write(out, "\\x")
+            write_hex(out, c)
+          } } } } }
+        }
+      }
+    }
+  }
+  written(out)
+}
+fn write_hex(out: Text, c: Int) { let h = c >> 4; let l = c & 15; write_byte(out, if h < 10 { 48 + h } else { 87 + h }); write_byte(out, if l < 10 { 48 + l } else { 87 + l }) }
+fn write_hex_high(out: Text, c: Int) { let h = c >> 4; let l = c & 15; write_byte(out, if h < 10 { 48 + h } else { 55 + h }); write_byte(out, if l < 10 { 48 + l } else { 55 + l }) }
+
+# ---- texts as addresses ------------------------------------------------------------------------------------------------------------------
+fn encoded(v: Value, kept_too: Bytes): Value {
+  let s = text_of(v)
+  if whole_bytes(s.bytes) != s.bytes { error "URIError: URI malformed" }
+  let out = new_text()
+  for i in 0 .. s.bytes.length {
+    let c = s.bytes[i]
+    if digit_value(c) >= 0 or find_byte(kept_too, c, 0) >= 0 { write_byte(out, c) } else { write_byte(out, 37); write_hex_high(out, c) }
+  }
+  written(out)
+}
+native encodeURIComponent(this, v) = encoded(v, "-_.!~*'()")
+native encodeURI(this, v) = encoded(v, "-_.!~*'();/?:@&=+$,#")
+# What stands for one of `left` is left as it is.
+fn decoded(v: Value, left: Bytes): Value {
+  let s = text_of(v)
+  let t = s.bytes
+  if find_byte(t, 37, 0) < 0 { return s; }
+  let out = new_text()
+  let i = 0
+  while i < t.length {
+    if t[i] != 37 { write_byte(out, t[i]); i = i + 1 } else {
+      let c = byte_said(t, i)
+      let long = if c < 128 { 1 } else { if c >= 194 and c < 224 { 2 } else { if c >= 224 and c < 240 { 3 } else { if c >= 240 and c < 245 { 4 } else { 0 } } } }
+      if long == 0 { error "URIError: URI malformed" }
+      let b = bytes_new(long)
+      for j in 0 .. long { bytes_put(b, j, byte_said(t, i + j * 3)) }
+      let whole_one = utf8_read(b, 0, long)
+      if whole_one != b { error "URIError: URI malformed" }
+      if long == 1 and find_byte(left, c, 0) >= 0 { write(out, cut(t, i, i + 3)) } else { write(out, b) }
+      i = i + long * 3
+    }
+  }
+  written(out)
+}
+fn byte_said(t: Bytes, at: Int): Int {
+  if at + 2 >= t.length { error "URIError: URI malformed" }
+  let h = digit_value(t[at + 1])
+  let l = digit_value(t[at + 2])
+  if t[at] != 37 or h < 0 or h > 15 or l < 0 or l > 15 { error "URIError: URI malformed" }
+  h * 16 + l
+}
+native decodeURIComponent(this, v) = decoded(v, "")
+native decodeURI(this, v) = decoded(v, ";/?:@&=+$,#")
+native escape(this, v) {
+  let s = text_of(v)
+  let out = new_text()
+  for i in 0 .. s.units {
+    let c = unit_at(s, i)
+    if c < 128 and (digit_value(c) >= 0 or find_byte("@*_+-./", c, 0) >= 0) { write_byte(out, c) } else {
+      write_byte(out, 37)
+      if c > 255 { write_byte(out, 117); write_hex_high(out, c >> 8) }
+      write_hex_high(out, c & 255)
+    }
+  }
+  written(out)
+}
+native unescape(this, v) {
+  let s = text_of(v)
+  if find_byte(s.bytes, 37, 0) < 0 { return s; }
+  let out = new_text()
+  let i = 0
+  while i < s.units {
+    let c = unit_at(s, i)
+    let n = -1
+    let long = 1
+    if c == 37 {
+      if i + 5 < s.units { if unit_at(s, i + 1) == 117 { n = hex_units(s, i + 2, 4); long = 6 } }
+      if n < 0 and i + 2 < s.units { n = hex_units(s, i + 1, 2); long = 3 }
+    }
+    if n < 0 { write_unit(out, c); i = i + 1 } else { write_unit(out, n); i = i + long }
+  }
+  written(out)
+}
+fn hex_units(s: String, from: Int, count: Int): Int {
+  let n = 0
+  for i in from .. from + count { let d = digit_value(unit_at(s, i)); if d < 0 or d > 15 { return -1; } n = n * 16 + d }
+  n
+}
+native btoa(this, v) {
+  let s = text_of(v)
+  let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  let out = new_text()
+  let i = 0
+  while i < s.units {
+    let n = 0
+    for j in 0 .. 3 {
+      let c = if i + j < s.units { unit_at(s, i + j) } else { 0 }
+      if c > 255 { error "TypeError: Invalid character" }
+      n = n * 256 + c
+    }
+    write_byte(out, letters[n >> 18])
+    write_byte(out, letters[(n >> 12) & 63])
+    write_byte(out, if i + 1 < s.units { letters[(n >> 6) & 63] } else { 61 })
+    write_byte(out, if i + 2 < s.units { letters[n & 63] } else { 61 })
+    i = i + 3
+  }
+  written(out)
+}
+native atob(this, v) {
+  let s = text_of(v)
+  let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  let out = new_text()
+  let n = 0
+  let bits = 0
+  let ended = 0
+  let count = 0
+  for i in 0 .. s.bytes.length {
+    let c = s.bytes[i]
+    if c == 61 { ended = ended + 1 } else {
+      if not (c == 32 or c == 9 or c == 10 or c == 12 or c == 13) {
+        let d = find_byte(letters, c, 0)
+        if d < 0 or ended > 0 { error "TypeError: The string to be decoded is not correctly encoded." }
+        count = count + 1
+        n = n * 64 + d
+        bits = bits + 6
+        if bits >= 8 { bits = bits - 8; write_unit(out, (n >> bits) & 255); n = n & ((1 << bits) - 1) }
+      }
+    }
+  }
+  if count % 4 == 1 or ended > 2 or (ended > 0 and (count + ended) % 4 != 0) { error "TypeError: The string to be decoded is not correctly encoded." }
+  written(out)
+}
+
+# ---- copies ---------------------------------------------------------------------------------------------------------------------------------
+native structuredClone(this, v) = copied_whole(v, new_hash())
+# `seen`: what each that was copied is there.
+fn copied_whole(v: Value, seen: Hash): Value {
+  if v is Symbol { error "TypeError: {quietly(v)} could not be cloned." }
+  if not (v is Object) { return v; }
+  let there = hash_get(seen, v)
+  if not (there is none) { return there; }
+  if v is Function or v is WeakRef or v is Promise or proxy_of(v) is Proxied { error "TypeError: {quietly(v)} could not be cloned." }
+  if v is Date { return new Date { shape: date_shape, fields: array [Value; 0], more: none, time: v.time }; }
+  if v is Boxed { return object_of(v.value); }
+  if v is RegExp { return regexp_of(v.pattern, regexp_shape); }
+  if v is Buffer { let b = new_buffer(v.length); bytes_copy(b.data, 0, v.data, 0, v.length); hash_put(seen, v, b); return b; }
+  if v is Typed {
+    let b = copied_whole(v.buffer, seen)
+    if b is Buffer { let t = typed_over(root(typed_prototype_of(v.how)), v.how, b, v.start, v.count); hash_put(seen, v, t); return t; }
+  }
+  if v is Collection {
+    if v.how > 1 { error "TypeError: {quietly(v)} could not be cloned." }
+    let c = new_collection(if v.how == 0 { map_prototype } else { set_prototype }, v.how)
+    hash_put(seen, v, c)
+    for i in 0 .. v.table.count {
+      let k = v.table.keys[i]
+      if not (k is none) { let x = copied_whole(k, seen); let y = copied_whole(v.table.values[i], seen); hash_put(c.table, x, y) }
+    }
+    return c;
+  }
+  if v is Error {
+    let says = get_key(v, name "message", v)
+    let sort = error_sort(own_text(v, name "name"))
+    let e = new_error(if sort is Object { sort } else { error_prototype }, says)
+    hash_put(seen, v, e)
+    define_key(e, name "stack", string_of(own_text(v, name "stack")), 5)
+    if own(v, name "cause") >= 0 { let x = copied_whole(get_key(v, name "cause", v), seen); define_key(e, name "cause", x, 5) }
+    return e;
+  }
+  let to: Object = if v is Array { new_array(v.count) } else { plain_object() }
+  hash_put(seen, v, to)
+  if v is Array { if to is Listed { set_far_count(to, v.count) } }
+  let keys = keys_of(v, false, false)
+  for i in 0 .. keys.count {
+    let k = key_of(item(keys, i))
+    let x = get_key(v, k, v)
+    let y = copied_whole(x, seen)
+    define_key(to, k, y, 7)
+  }
+  to
+}
+
+# ---- functions of whatever is gone through -------------------------------------------------------------------------------------------------
+# One that gives what another does, changed: `how` 0 map, 1 filter, 2 take, 3 drop, 4 flatMap, 5 as it is (Iterator.from).
+object Helper is Object { over: Going, how: Int, does: Value, var left: Float, var at: Int, var inner: Value, var state: Int }
+kept helper_prototype: Object = new_object(iterator_prototype)
+fn direct(v: Value): Going {
+  if not (v is Object) { error "TypeError: Iterator.prototype method called on incompatible receiver {quietly(v)}" }
+  let next = get_key(v, name "next", v)
+  new Going { over: v, next: next, at: 0, done: false }
+}
+fn left_early(g: Going) { g.done = true; let f = get_key(g.over, name "return", g.over); if callable(f) { call0(f, g.over) } }
+fn new_helper(g: Going, how: Int, does: Value, left: Float): Helper =
+  new Helper { shape: root(helper_prototype), fields: array [Value; 0], more: none, over: g, how: how, does: does, left: left, at: 0, inner: Undefined, state: 0 }
+fn helper_function(v: Value, f: Value): Going {
+  if not (v is Object) { error "TypeError: Iterator.prototype method called on incompatible receiver {quietly(v)}" }
+  if not callable(f) { let g = new Going { over: v, next: Undefined, at: 0, done: false }; left_early(g); error "TypeError: {type_of(f)} {quietly(f)} is not a function" }
+  direct(v)
+}
+fn helper_count(v: Value, n: Value): Float {
+  if not (v is Object) { error "TypeError: Iterator.prototype method called on incompatible receiver {quietly(v)}" }
+  let x = number_of(n)
+  if x != x or whole_number(x) < 0.0 {
+    left_early(new Going { over: v, next: Undefined, at: 0, done: false })
+    error "RangeError: {quietly(n)} must be positive"
+  }
+  whole_number(x)
+}
+native Iterator.prototype.map(this, f) { let g = helper_function(this, f); new_helper(g, 0, f, 0.0) }
+native Iterator.prototype.filter(this, f) { let g = helper_function(this, f); new_helper(g, 1, f, 0.0) }
+native Iterator.prototype.flatMap(this, f) { let g = helper_function(this, f); new_helper(g, 4, f, 0.0) }
+native Iterator.prototype.take(this, n) { let x = helper_count(this, n); let g = direct(this); new_helper(g, 2, Undefined, x) }
+native Iterator.prototype.drop(this, n) { let x = helper_count(this, n); let g = direct(this); new_helper(g, 3, Undefined, x) }
+native Iterator.from(this, v) {
+  if not (v is Object or is_string(v)) { error "TypeError: {quietly(v)} is not an object" }
+  let f = get_key(v, key_of_symbol(symbol_iterator), v)
+  let it = if f is Undefined or f is Null { v } else { call0(f, v) }
+  let g = direct(it)
+  if made_by(it, native "Iterator") { return it; }
+  new_helper(g, 5, Undefined, 0.0)
+}
+fn helper_in(v: Value): Helper { if v is Helper { return v; } error "TypeError: Iterator Helper.prototype.next called on incompatible receiver {quietly(v)}" }
+native IteratorHelper.prototype.next(this) {
+  let h = helper_in(this)
+  if h.state == 1 { error "TypeError: Generator is already running" }
+  if h.state == 2 { return iterator_step(Undefined, true); }
+  h.state = 1
+  let v = try helper_next(h) catch e { h.state = 2; error e }
+  if v is Unset { h.state = 2; return iterator_step(Undefined, true); }
+  h.state = 0
+  iterator_step(v, false)
+}
+native IteratorHelper.prototype.return(this) {
+  let h = helper_in(this)
+  if h.state == 1 { error "TypeError: Generator is already running" }
+  if h.state == 0 {
+    h.state = 2
+    let g = h.inner
+    if g is Going { left_early(g) }
+    left_early(h.over)
+  }
+  iterator_step(Undefined, true)
+}
+# A function that goes wrong leaves what is gone through, before it is said.
+fn helped(g: Going, f: Value, v: Value, i: Int): Value = try call2(f, Undefined, v, real(i)) catch e { try left_and(g) catch other { Undefined }; error e }
+fn left_and(g: Going): Value { left_early(g); Undefined }
+fn helper_next(h: Helper): Value {
+  if h.how == 2 {
+    if h.left <= 0.0 { left_early(h.over); return Unset; }
+    h.left = h.left - 1.0
+    return next_said(h.over);
+  }
+  if h.how == 3 { while h.left > 0.0 { h.left = h.left - 1.0; let v = next_said(h.over); if v is Unset { return v; } } }
+  if h.how == 3 or h.how == 5 { return next_said(h.over); }
+  while true {
+    let g = h.inner
+    if g is Going {
+      let x = try next_said(g) catch e { try left_and(h.over) catch other { Undefined }; error e }
+      if not (x is Unset) { return x; }
+      h.inner = Undefined
+    }
+    let v = next_said(h.over)
+    if v is Unset { return v; }
+    let i = h.at
+    h.at = i + 1
+    let r = helped(h.over, h.does, v, i)
+    if h.how == 0 { return r; }
+    if h.how == 1 { if truth(r) { return v; } } else {
+      let part = try flat_part(r) catch e { try left_and(h.over) catch other { Undefined }; error e }
+      h.inner = part
+    }
+  }
+  Unset
+}
+fn flat_part(v: Value): Value {
+  if not (v is Object) { error "TypeError: {quietly(v)} is not an object" }
+  let f = get_key(v, key_of_symbol(symbol_iterator), v)
+  let it = if f is Undefined or f is Null { v } else { call0(f, v) }
+  let g = direct(it)
+  g
+}
+native Iterator.prototype.toArray(this) {
+  let g = direct(this)
+  let out = new_array(8)
+  let v = next_said(g)
+  while not (v is Unset) { push(out, v); v = next_said(g) }
+  out
+}
+native Iterator.prototype.forEach(this, f) {
+  let g = helper_function(this, f)
+  let i = 0
+  let v = next_said(g)
+  while not (v is Unset) { helped(g, f, v, i); i = i + 1; v = next_said(g) }
+  Undefined
+}
+# The first that `f` is of the truth `wanted` for, or Unset.
+fn first_that(g: Going, f: Value, wanted: Truth): Value {
+  let i = 0
+  let v = next_said(g)
+  while not (v is Unset) {
+    let r = helped(g, f, v, i)
+    if truth(r) == wanted { left_early(g); return v; }
+    i = i + 1
+    v = next_said(g)
+  }
+  Unset
+}
+native Iterator.prototype.some(this, f) { let g = helper_function(this, f); let v = first_that(g, f, true); not (v is Unset) }
+native Iterator.prototype.every(this, f) { let g = helper_function(this, f); let v = first_that(g, f, false); v is Unset }
+native Iterator.prototype.find(this, f) { let g = helper_function(this, f); let v = first_that(g, f, true); if v is Unset { Undefined } else { v } }
+native Iterator.prototype.reduce(this, f, args...) {
+  let first: Value = if args.count > 0 { args[0] } else { Unset }
+  let g = helper_function(this, f)
+  let i = 0
+  let so_far = first
+  if args.count == 0 {
+    let one = next_said(g)
+    if one is Unset { error "TypeError: Reduce of a done iterator with no initial value" }
+    so_far = one
+    i = 1
+  }
+  let v = next_said(g)
+  while not (v is Unset) {
+    so_far = try call3(f, Undefined, so_far, v, real(i)) catch e { try left_and(g) catch other { Undefined }; error e }
+    i = i + 1
+    v = next_said(g)
+  }
+  so_far
+}

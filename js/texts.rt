@@ -41,7 +41,24 @@ fn string_in(v: Value): String {
   error "TypeError: this is not a string"
 }
 fn unit_place(v: Value): Int { let x = whole_of(v); if x < 0.0 or x > 4294967295.0 { -1 } else { whole(x) } }
+# The unit at a place that is one, of a text of ASCII alone, is had in place; and of a rope that was made one text.
 native String.prototype.charCodeAt(this, i) {
+  if this is String {
+    if i is Number {
+      let at = whole(i)
+      if real(at) == i and at >= 0 and at < this.units and this.units == this.bytes.length { real(this.bytes.u8[at]) } else { code_at(this, i) }
+    } else { code_at(this, i) }
+  } else {
+    if this is Rope and i is Number {
+      let s = this.flat
+      if s is String {
+        let at = whole(i)
+        if real(at) == i and at >= 0 and at < s.units and s.units == s.bytes.length { real(s.bytes.u8[at]) } else { code_at(this, i) }
+      } else { code_at(this, i) }
+    } else { code_at(this, i) }
+  }
+}
+fn code_at(this: Value, i: Value): Value {
   let s = text_this(this, "charCodeAt")
   let at = unit_place(i)
   if at < 0 or at >= s.units { 0.0 / 0.0 } else { real(unit_at(s, at)) }
@@ -186,9 +203,10 @@ native String.prototype.concat(this, args...) {
   for i in 0 .. args.count { let t = text_of(args[i]); r = concat(r, t) }
   r
 }
-native String.prototype.localeCompare(this, other) {
+native String.prototype.localeCompare(this, other, locales, options) {
   let a = text_this(this, "localeCompare")
   let b = text_of(other)
+  only_here(locales, options, "")
   if a.bytes == b.bytes { return 0.0; }
   let x = in_case(a, 65, 32)
   let y = in_case(b, 65, 32)
@@ -197,6 +215,8 @@ native String.prototype.localeCompare(this, other) {
 }
 native String.prototype.normalize(this) { let s = text_this(this, "normalize"); if is_ascii(s) { s } else { error "RangeError: normalize is not there yet for texts that are not ASCII" } }
 native String.prototype.split(this, by, limit) {
+  let way = own_way(by, symbol_split)
+  if callable(way) { return call2(way, by, this, limit); }
   let s = text_this(this, "split")
   let out = new_array(4)
   let most = if limit is Undefined { 4294967295 } else { uint32(number_of(limit)) }
@@ -224,8 +244,17 @@ fn piece(s: String, from: Int, to: Int): String {
   if from >= to { return no_text; }
   if is_ascii(s) { string_with(cut(s.bytes, from, to), to - from) } else { string_of(cut(s.bytes, from, to)) }
 }
-native String.prototype.replace(this, what, by) = replaced(text_this(this, "replace"), what, by, false)
-native String.prototype.replaceAll(this, what, by) = replaced(text_this(this, "replaceAll"), what, by, true)
+native String.prototype.replace(this, what, by) {
+  let way = own_way(what, symbol_replace)
+  if callable(way) { return call2(way, what, this, by); }
+  replaced(text_this(this, "replace"), what, by, false)
+}
+native String.prototype.replaceAll(this, what, by) {
+  if what is RegExp { if not what.pattern.global { error "TypeError: replaceAll must be called with a global RegExp" } }
+  let way = own_way(what, symbol_replace)
+  if callable(way) { return call2(way, what, this, by); }
+  replaced(text_this(this, "replaceAll"), what, by, true)
+}
 fn replaced(s: String, what: Value, by: Value, all: Truth): Value {
   let w = text_of(what)
   let with_text = if callable(by) { no_text } else { text_of(by) }

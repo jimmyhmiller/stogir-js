@@ -16,7 +16,10 @@ op Iterate(v)
   | => gone_through(v)
 fn gone_through(v: Value): Value {
   if v is Undefined or v is Null { error "TypeError: {v} is not iterable" }
-  let f = get_key(v, key_of_symbol(symbol_iterator), v)
+  gone_by(v, get_key(v, key_of_symbol(symbol_iterator), v))
+}
+# By `f`, which is what it has to go through it by.
+fn gone_by(v: Value, f: Value): Value {
   if not callable(f) { error "TypeError: {quietly(v)} is not iterable" }
   let it = call0(f, v)
   if it is Iterating { if it.shape == iterating_shape { return it; } }
@@ -47,6 +50,10 @@ fn next_of_any(it: Value): Value {
 fn next_said(g: Going): Value {
   if g.done { return Unset; }
   g.done = true
+  let of = g.over
+  if of is Activation and g.next == native "Generator.prototype.next" {
+    if is_generator(of) { let x = next_given(of); if not (x is Unset) { g.done = false } return x; }
+  }
   let r = call0(g.next, g.over)
   if not (r is Object) { error "TypeError: Iterator result {quietly(r)} is not an object" }
   let done = get_key(r, name "done", r)
@@ -114,6 +121,18 @@ fn spread_into(a: Array, v: Value) {
   let x = next_of_any(it)
   while not (x is Unset) { push(a, x); x = next_of_any(it) }
 }
+fn spread_by(a: Array, v: Value, f: Value) {
+  let it = gone_by(v, f)
+  let x = next_of_any(it)
+  while not (x is Unset) { push(a, x); x = next_of_any(it) }
+}
+# Whether a key of a proxy is still gone through: it is listed, or it is not its own and what it has its properties from has it.
+fn listed_through(o: Object, k: Key): Truth {
+  let d = description_of(o, k)
+  if d is Object { return truth(get_key(d, name "enumerable", d)); }
+  let p = parent_of(o)
+  if p is Object { has_key(p, k) } else { false }
+}
 op KeysThrough(v) | => keys_through(v)
 # The key at `i` of those there were, if the object still has it: Unset where there are no more, and Null
 # where it is gone.
@@ -123,7 +142,8 @@ op KeyThrough(all, i, o)
       if at >= all.count { Unset } else {
         let k = item(all, at)
         let to = object_of(o)
-        if has_key(to, key_of(k)) { k } else { Null }
+        # Of a proxy, whether it is listed is only asked now.
+        if if proxy_of(to) is Proxied { listed_through(to, key_of(k)) } else { has_key(to, key_of(k)) } { k } else { Null }
       }
     }
   | error "TypeError: this is not gone through (this is a mistake of the compiler)"
@@ -149,5 +169,10 @@ native ArrayIterator.prototype.next(this) {
   if not (this is Iterating) { error "TypeError: next method called on incompatible receiver {quietly(this)}" }
   let v = next_of(this)
   if v is Unset { iterator_step(Undefined, true) } else { iterator_step(v, false) }
+}
+native Iterator(this) { error "TypeError: Constructor Iterator requires 'new'" }
+native new:Iterator(of) {
+  if of == native "Iterator" { error "TypeError: Abstract class Iterator not directly constructable" }
+  bare_object(root(prototype_from(of)))
 }
 native Iterator.prototype.@iterator(this) = this

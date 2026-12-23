@@ -1,0 +1,62 @@
+# Programs and functions made of texts as the program runs. A text begins with a byte that no program has,
+# which says what it is (js.syntax): 1 a function, 2 a program whose last value is wanted.
+#
+# Such a program has the names of the whole program, and none of whoever asks for it: `eval` is as
+# `(0, eval)` is.
+fn made_of_text(sort: Int, text: Bytes): Value {
+  let t = new_text()
+  write_byte(t, sort)
+  made_of_text_as(t, text)
+}
+fn made_of_text_as(t: Text, text: Bytes): Value {
+  let f = compile(written_bytes(t) + text, "<anonymous>")
+  if f is Template {
+    let c = new Closure { shape: function_shape, fields: array [Value; 0], more: none, dressed: false, template: f, cells: array [Cell; 0], initial: none, room: 0, fields_made: Undefined }
+    return call0(c, Undefined);
+  }
+  let wrong = compile_error()
+  # As a program has it, without where it is.
+  let at = find_bytes(wrong, "SyntaxError: ", 0)
+  error "{if at < 0 { "SyntaxError: " + wrong } else { cut(wrong, at, wrong.length) }}"
+}
+fn function_of_texts(before: Bytes, parts: Words): Value {
+  let ps = ""
+  let body = ""
+  for i in 0 .. parts.count {
+    let t = text_of(parts[i])
+    if i == parts.count - 1 { body = t.bytes } else { ps = if i == 0 { t.bytes } else { "{ps},{t.bytes}" } }
+  }
+  made_of_text(1, "{before} anonymous({ps}\n) \{\n{body}\n\}")
+}
+native eval(this, text) {
+  if not is_string(text) { return text; }
+  made_of_text(2, bytes_of(text))
+}
+
+# ---- templates that a function is given ---------------------------------------------------------------------------
+# What is written between its holes, made once for each place in a program: with what escapes stand for, and
+# without.
+object Tagging { cooked: Array, raw: Array, var done: Truth }
+fn tag_strings(t: Bytes): Tagging {
+  let h = new Tagging { cooked: new_array(4), raw: new_array(4), done: false }
+  push(h.cooked, no_text)
+  push(h.raw, no_text)
+  h
+}
+fn raw_written(t: Bytes): String {
+  if find_byte(t, 13, 0) < 0 { return string_of(t); }
+  let out = new_text()
+  for i in 0 .. t.length { if t[i] == 13 { if i + 1 == t.length { write_byte(out, 10) } else { if t[i + 1] != 10 { write_byte(out, 10) } } } else { write_byte(out, t[i]) } }
+  string_of(written_bytes(out))
+}
+op Untagged(h) | h: Tagging => not h.done
+               | error "TypeError: a template has its texts (this is a mistake of the compiler)"
+op TagText(h, raw, cooked) | h: Tagging => { let n = h.raw.count - 1; h.raw.items[n] = raw; h.cooked.items[n] = cooked; h }
+                           | error "TypeError: a template has its texts (this is a mistake of the compiler)"
+op TagHole(h) | h: Tagging => { push(h.raw, no_text); push(h.cooked, no_text); h }
+              | error "TypeError: a template has its texts (this is a mistake of the compiler)"
+op Tagged(h)
+  | h: Tagging => { hold_still(h.raw, 3); define_key(h.cooked, name "raw", h.raw, 0); hold_still(h.cooked, 3); h.done = true; h }
+  | error "TypeError: a template has its texts (this is a mistake of the compiler)"
+op TagStrings(h) | h: Tagging => h.cooked
+                 | error "TypeError: a template has its texts (this is a mistake of the compiler)"

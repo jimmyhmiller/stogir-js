@@ -1,0 +1,296 @@
+# Proxies, whose properties are what functions of the program say; and Reflect, by which a program does
+# what the operators do. Everything that goes through an object's properties (properties.rt, library.rt)
+# asks `proxy_of` where it finds nothing: a proxy has a shape that says nothing of what is there.
+object Proxied { var target: Value, var handler: Value }
+object Proxy is Object { parts: Proxied }
+# Of a function: it is called too.
+object ProxyFunction is Function { parts: Proxied }
+fn proxy_of(o: Object): Proxied? {
+  if o is Proxy { return o.parts; }
+  if o is ProxyFunction { return o.parts; }
+  none
+}
+fn proxy_shape(): Shape = loose_shape(none, new Dictionary { keys: array [Key?; 1], flags: array [Int; 1], table: array [Int; 2], count: 0, live: 0 }, false)
+fn new_proxy(target: Value, handler: Value): Object {
+  if not (target is Object) or not (handler is Object) { error "TypeError: Cannot create proxy with a non-object as target or handler" }
+  let parts = new Proxied { target: target, handler: handler }
+  if target is Function { return new ProxyFunction { shape: proxy_shape(), fields: array [Value; 0], more: none, dressed: true, parts: parts }; }
+  new Proxy { shape: proxy_shape(), fields: array [Value; 0], more: none, parts: parts }
+}
+native Proxy(this, target, handler) { error "TypeError: Constructor Proxy requires 'new'" }
+native new:Proxy(of, target, handler) = new_proxy(target, handler)
+native Proxy.revocable(this, target, handler) {
+  let p = new_proxy(target, handler)
+  let out = plain_object()
+  set_named(out, name "proxy", p)
+  let revoke = c_function(object_from(native "hidden.revoke"))
+  let b = new Bound { shape: opaque_root(function_prototype), fields: array [Value; 0], more: none, dressed: true, target: revoke, receiver: p, given: array [Value; 0] }
+  add_field(b, name "length", 0.0, 4)
+  add_field(b, name "name", no_text, 4)
+  set_named(out, name "revoke", b)
+  out
+}
+native hidden.revoke(this) {
+  if this is Object { let p = proxy_of(this); if p is Proxied { p.target = Null; p.handler = Null } }
+  Undefined
+}
+# The function of the handler for this, or Undefined, where it is as the target has it.
+fn trap_of(p: Proxied, n: Key): Value {
+  if not (p.handler is Object) { error "TypeError: Cannot perform '{n}' on a proxy that has been revoked" }
+  let f = get_key(p.handler, n, p.handler)
+  if f is Undefined or f is Null { return Undefined; }
+  if not callable(f) { error "TypeError: {quietly(f)} returned for property '{n}' of object '#<Object>' is not a function" }
+  f
+}
+# The target, of what is not revoked, as trap_of saw.
+fn target_in(p: Proxied): Object { let t = p.target; if t is Object { return t; } error "TypeError: Cannot use a proxy that has been revoked" }
+# The flags of a property of an object that is not a proxy and is there for good, or -1.
+fn fixed_flags(t: Object, k: Key): Int {
+  if k.index >= 0 { return if state_of(t) == 3 and has_own(t, k) { 0 } else { -1 }; }
+  if proxy_of(t) is Proxied { return -1; }
+  let found = own(t, k)
+  if found < 0 or found & 4 != 0 { return -1; }
+  found & 15
+}
+fn proxy_get(p: Proxied, k: Key, receiver: Value): Value {
+  let f = trap_of(p, name "get")
+  let t = target_in(p)
+  if f is Undefined { return get_key(t, k, receiver); }
+  let v = call3(f, p.handler, t, value_of_key(k), receiver)
+  let flags = fixed_flags(t, k)
+  if flags >= 0 and flags & 9 == 0 {
+    let there = get_key(t, k, t)
+    if not same_value(there, v) { error "TypeError: 'get' on proxy: property '{k}' is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value" }
+  }
+  v
+}
+fn proxy_put(p: Proxied, k: Key, v: Value, receiver: Value): Bytes {
+  let f = trap_of(p, name "set")
+  let t = target_in(p)
+  if f is Undefined { return put_key(t, k, v, receiver); }
+  let done = call4(f, p.handler, t, value_of_key(k), v, receiver)
+  if not truth(done) { return "TypeError: 'set' on proxy: trap returned falsish for property '{k}'"; }
+  let flags = fixed_flags(t, k)
+  if flags >= 0 and flags & 9 == 0 {
+    let there = get_key(t, k, t)
+    if not same_value(there, v) { error "TypeError: 'set' on proxy: trap returned truish for property '{k}' which exists in the proxy target as a non-configurable and non-writable data property with a different value" }
+  }
+  ""
+}
+fn proxy_has(p: Proxied, k: Key): Truth {
+  let f = trap_of(p, name "has")
+  let t = target_in(p)
+  if f is Undefined { return has_key(t, k); }
+  let given = call2(f, p.handler, t, value_of_key(k))
+  let there = truth(given)
+  if not there {
+    if fixed_flags(t, k) >= 0 { error "TypeError: 'has' on proxy: trap returned falsish for property '{k}' which exists in the proxy target as non-configurable" }
+    if has_own(t, k) and not can_grow(t) { error "TypeError: 'has' on proxy: trap returned falsish for property '{k}' but the proxy target is not extensible" }
+  }
+  there
+}
+fn proxy_delete(p: Proxied, k: Key): Truth {
+  let f = trap_of(p, name "deleteProperty")
+  let t = target_in(p)
+  if f is Undefined { return delete_key(t, k); }
+  let given = call2(f, p.handler, t, value_of_key(k))
+  if not truth(given) { return false; }
+  if fixed_flags(t, k) >= 0 { error "TypeError: 'deleteProperty' on proxy: trap returned truish for property '{k}' which is non-configurable in the proxy target" }
+  true
+}
+# The description of a property it has itself, or Undefined.
+fn proxy_description(p: Proxied, k: Key): Value {
+  let f = trap_of(p, name "getOwnPropertyDescriptor")
+  let t = target_in(p)
+  if f is Undefined { return description_of(t, k); }
+  let d = call2(f, p.handler, t, value_of_key(k))
+  if d is Undefined {
+    if fixed_flags(t, k) >= 0 { error "TypeError: 'getOwnPropertyDescriptor' on proxy: trap returned undefined for property '{k}' which is non-configurable in the proxy target" }
+    return Undefined;
+  }
+  if not (d is Object) { error "TypeError: 'getOwnPropertyDescriptor' on proxy: trap returned neither object nor undefined for property '{k}'" }
+  # As any description is given: whole.
+  let out = plain_object()
+  if has_key(d, name "get") or has_key(d, name "set") {
+    set_named(out, name "get", get_key(d, name "get", d))
+    set_named(out, name "set", get_key(d, name "set", d))
+  } else {
+    set_named(out, name "value", get_key(d, name "value", d))
+    set_named(out, name "writable", if said_flag(d, name "writable") == 1 { True } else { False })
+  }
+  set_named(out, name "enumerable", if said_flag(d, name "enumerable") == 1 { True } else { False })
+  set_named(out, name "configurable", if said_flag(d, name "configurable") == 1 { True } else { False })
+  out
+}
+fn proxy_define(p: Proxied, k: Key, d: Value): Bytes {
+  let f = trap_of(p, name "defineProperty")
+  let t = target_in(p)
+  if f is Undefined { return put_described(t, k, d); }
+  let given = call3(f, p.handler, t, value_of_key(k), d)
+  if truth(given) { "" } else { "TypeError: 'defineProperty' on proxy: trap returned falsish for property '{k}'" }
+}
+fn proxy_keys(p: Proxied, all: Truth, symbols: Truth): Array {
+  let out = new_array(4)
+  let there = proxy_all(p)
+  for i in 0 .. there.count {
+    let k = item(there, i)
+    if (k is Symbol) == symbols {
+      if all { push(out, k) } else {
+        let d = proxy_description(p, key_of(k))
+        if d is Object { if truth(get_key(d, name "enumerable", d)) { push(out, k) } }
+      }
+    }
+  }
+  out
+}
+# As its handler says, asked once.
+fn proxy_all(p: Proxied): Array {
+  let f = trap_of(p, name "ownKeys")
+  let t = target_in(p)
+  let out = new_array(4)
+  let given = if f is Undefined { both_keys(t) } else { call1(f, p.handler, t) }
+  if not (given is Object) { error "TypeError: CreateListFromArrayLike called on non-object" }
+  let n = length_of(given)
+  for i in 0 .. n {
+    let k = get_at(given, i, given)
+    if not (is_string(k) or k is Symbol) { error "TypeError: {quietly(k)} is not a valid property name" }
+    push(out, k)
+  }
+  out
+}
+# All the keys an object has itself, those that are symbols last.
+fn both_keys(o: Object): Array {
+  let p = proxy_of(o)
+  if p is Proxied { return proxy_all(p); }
+  let out = keys_of(o, true, false)
+  let more = keys_of(o, true, true)
+  for i in 0 .. more.count { push(out, item(more, i)) }
+  out
+}
+
+# ---- what is of an object itself, and not of its properties -------------------------------------------------
+# What an object has its properties from; of a proxy, as its handler says.
+fn parent_of(o: Object): Object? {
+  let p = proxy_of(o)
+  if p is Proxied {
+    let f = trap_of(p, name "getPrototypeOf")
+    let t = target_in(p)
+    if f is Undefined { return parent_of(t); }
+    let given = call1(f, p.handler, t)
+    if given is Object { return given; }
+    if given is Null { return none; }
+    error "TypeError: 'getPrototypeOf' on proxy: trap returned neither object nor null"
+  }
+  o.shape.proto
+}
+fn put_parent(o: Object, to: Object?): Bytes {
+  let p = proxy_of(o)
+  if p is Proxied {
+    let f = trap_of(p, name "setPrototypeOf")
+    let t = target_in(p)
+    if f is Undefined { return put_parent(t, to); }
+    let given = call2(f, p.handler, t, if to is Object { to } else { Null })
+    return if truth(given) { "" } else { "TypeError: 'setPrototypeOf' on proxy: trap returned falsish for property 'undefined'" };
+  }
+  put_prototype(o, to)
+}
+fn can_grow(o: Object): Truth {
+  let p = proxy_of(o)
+  if p is Proxied {
+    let f = trap_of(p, name "isExtensible")
+    let t = target_in(p)
+    if f is Undefined { return can_grow(t); }
+    let given = call1(f, p.handler, t)
+    if truth(given) != can_grow(t) { error "TypeError: 'isExtensible' on proxy: trap result does not reflect extensibility of proxy target (which is '{if can_grow(t) { "true" } else { "false" }}')" }
+    return truth(given);
+  }
+  state_of(o) == 0
+}
+fn grow_no_more(o: Object): Truth {
+  let p = proxy_of(o)
+  if p is Proxied {
+    let f = trap_of(p, name "preventExtensions")
+    let t = target_in(p)
+    if f is Undefined { return grow_no_more(t); }
+    let given = call1(f, p.handler, t)
+    if truth(given) and can_grow(t) { error "TypeError: 'preventExtensions' on proxy: trap returned truish but the proxy target is extensible" }
+    return truth(given);
+  }
+  let m = more_of(o)
+  if m.state < 1 { m.state = 1 }
+  true
+}
+fn is_array(v: Value): Truth {
+  if v is Array { return true; }
+  if not (v is Object) { return false; }
+  let p = proxy_of(v)
+  if p is Proxied {
+    if not (p.handler is Object) { error "TypeError: Cannot perform 'IsArray' on a proxy that has been revoked" }
+    return is_array(p.target);
+  }
+  false
+}
+fn proxy_call(p: Proxied, this: Value, args: Array): Value {
+  let f = trap_of(p, name "apply")
+  if f is Undefined { return call_with(p.target, this, args); }
+  call3(f, p.handler, p.target, this, args)
+}
+fn proxy_make(p: Proxied, args: Array, of: Value): Value {
+  let f = trap_of(p, name "construct")
+  if f is Undefined { return make_of(p.target, args, of); }
+  let v = call3(f, p.handler, p.target, args, of)
+  if not (v is Object) { error "TypeError: proxy [[Construct]] must return an object" }
+  v
+}
+
+# ---- Reflect ------------------------------------------------------------------------------------------------------
+fn reflected(o: Value, n: Bytes): Object { if o is Object { return o; } error "TypeError: Reflect.{n} called on non-object" }
+native Reflect.get(this, o, k, receiver...) {
+  let on = reflected(o, "get")
+  let key = key_of(k)
+  get_key(on, key, if receiver.count > 0 { receiver[0] } else { on })
+}
+native Reflect.set(this, o, k, v, receiver...) {
+  let on = reflected(o, "set")
+  let key = key_of(k)
+  let wrong = put_key(on, key, v, if receiver.count > 0 { receiver[0] } else { on })
+  wrong.length == 0
+}
+native Reflect.has(this, o, k) { let on = reflected(o, "has"); let key = key_of(k); has_key(on, key) }
+native Reflect.deleteProperty(this, o, k) { let on = reflected(o, "deleteProperty"); let key = key_of(k); delete_key(on, key) }
+native Reflect.ownKeys(this, o) = both_keys(reflected(o, "ownKeys"))
+native Reflect.getPrototypeOf(this, o) { let p = parent_of(reflected(o, "getPrototypeOf")); if p is Object { p } else { Null } }
+native Reflect.setPrototypeOf(this, o, p) {
+  let on = reflected(o, "setPrototypeOf")
+  if not (p is Object or p is Null) { error "TypeError: Object prototype may only be an Object or null: {quietly(p)}" }
+  let wrong = put_parent(on, if p is Object { p } else { none })
+  wrong.length == 0
+}
+native Reflect.isExtensible(this, o) = can_grow(reflected(o, "isExtensible"))
+native Reflect.preventExtensions(this, o) = grow_no_more(reflected(o, "preventExtensions"))
+native Reflect.defineProperty(this, o, k, d) {
+  let on = reflected(o, "defineProperty")
+  let key = key_of(k)
+  if not (d is Object) { error "TypeError: Property description must be an object: {quietly(d)}" }
+  let wrong = put_described(on, key, d)
+  wrong.length == 0
+}
+native Reflect.getOwnPropertyDescriptor(this, o, k) { let on = reflected(o, "getOwnPropertyDescriptor"); let key = key_of(k); description_of(on, key) }
+native Reflect.apply(this, f, on, args) {
+  if not callable(f) { error "TypeError: Function.prototype.apply was called on {quietly(f)}, which is {type_of(f).bytes} and not a function" }
+  call_with(f, on, listed(args))
+}
+native Reflect.construct(this, f, args, of...) {
+  let as = if of.count > 0 { of[0] } else { f }
+  if not makes_objects(f) { not_a_constructor(f) }
+  if not makes_objects(as) { not_a_constructor(as) }
+  make_of(f, listed(args), as)
+}
+# Whether `new` is for it.
+fn makes_objects(f: Value): Truth {
+  if f is Closure { return f.template.how == 0 or f.template.how == 2 or f.template.how == 3; }
+  if f is Native { return f.makes is Native; }
+  if f is Bound { return makes_objects(f.target); }
+  if f is ProxyFunction { return makes_objects(f.parts.target); }
+  false
+}

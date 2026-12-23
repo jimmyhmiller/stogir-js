@@ -8,6 +8,7 @@ kept text_function: String = string_of("function")
 kept text_number: String = string_of("number")
 kept text_string: String = string_of("string")
 kept text_boolean: String = string_of("boolean")
+kept text_bigint: String = string_of("bigint")
 kept text_symbol: String = string_of("symbol")
 
 fn callable(v: Value): Truth = v is Function
@@ -20,6 +21,7 @@ fn type_of(v: Value): String {
   if v is True or v is False { return text_boolean; }
   if v is Null { return text_object; }
   if v is Symbol { return text_symbol; }
+  if v is BigInt { return text_bigint; }
   broken("a value of no type")
   text_undefined
 }
@@ -48,6 +50,7 @@ fn number_of(v: Value): Float {
   if v is False or v is Null { return 0.0; }
   if v is Undefined { return 0.0 / 0.0; }
   if v is Symbol { error "TypeError: Cannot convert a Symbol value to a number" }
+  if v is BigInt { error "TypeError: Cannot convert a BigInt value to a number" }
   let p = primitive_of(v, name "number")
   number_of(p)
 }
@@ -61,6 +64,7 @@ fn text_of(v: Value): String {
   if v is Undefined { return text_undefined; }
   if v is Null { return text_null; }
   if v is Symbol { error "TypeError: Cannot convert a Symbol value to a string" }
+  if v is BigInt { return string_of(big_text(v, 10)); }
   let p = primitive_of(v, name "string")
   text_of(p)
 }
@@ -74,6 +78,7 @@ fn prototype_for(v: Value): Object {
   if is_string(v) { return string_prototype; }
   if v is Number { return number_prototype; }
   if v is Symbol { return symbol_prototype; }
+  if v is BigInt { return bigint_prototype; }
   boolean_prototype
 }
 fn key_of(v: Value): Key {
@@ -101,6 +106,7 @@ fn same_text(a: Value, b: Value): Truth {
 fn strictly_equal(a: Value, b: Value): Truth {
   if a is Number { if b is Number { return a == b; } return false; }
   if is_string(a) { if is_string(b) { return same_text(a, b); } return false; }
+  if a is BigInt { if b is BigInt { return big_compare(a, b) == 0; } return false; }
   a == b
 }
 fn loosely_equal(a: Value, b: Value): Truth {
@@ -111,6 +117,7 @@ fn loosely_equal(a: Value, b: Value): Truth {
   if b is Object { let p = primitive_of(b, name "default"); return loosely_equal(a, p); }
   if a is Symbol or b is Symbol { return a == b; }
   if is_string(a) and is_string(b) { return same_text(a, b); }
+  if a is BigInt or b is BigInt { return compared(a, b) == 0; }
   number_of(a) == number_of(b)
 }
 # As Map has it: NaN is NaN, and 0 is -0.
@@ -130,6 +137,7 @@ fn hash_of(v: Value): Int {
     return mixed(value_word(v));
   }
   if is_string(v) { return hash_of_string(flat(v)); }
+  if v is BigInt { return mixed(big_digit(v, 0) + v.count); }
   mixed(value_word(v))
 }
 fn mixed(n: Int): Int { let x = (n ^ (n >> 16)) & 4294967295; let y = (x * 73244475) & 4294967295; (y ^ (y >> 16)) & 4294967295 }

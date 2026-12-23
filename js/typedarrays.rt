@@ -1,0 +1,530 @@
+# Arrays of numbers of one sort, over bytes that several of them may share (ArrayBuffer), and DataView.
+#
+# `how` says the sort, as here: 0 Uint8, 1 Int8, 2 Uint8Clamped, 3 Uint16, 4 Int16, 5 Uint32, 6 Int32,
+# 7 Float32, 8 Float64, 9 BigInt64, 10 BigUint64. `start` counts what is before the first in the
+# buffer, of the same size. The operators read and write them in place (operators.rt).
+object Buffer is Object { var data: Bytes, var length: Int }
+object Typed is Object { buffer: Buffer, start: Int, count: Int, how: Int }
+object DataView is Object { buffer: Buffer, start: Int, count: Int }
+kept buffer_prototype: Object = new_object(object_prototype)
+kept typed_prototype: Object = new_object(object_prototype)
+kept view_prototype: Object = new_object(object_prototype)
+object Prototypes { of: [Object?] }
+kept typed_prototypes: Prototypes = new Prototypes { of: array [Object?; 11] }
+fn typed_prototype_of(how: Int): Object {
+  let p = typed_prototypes.of[how]
+  if p is Object { return p; }
+  let made = new_object(typed_prototype)
+  typed_prototypes.of[how] = made
+  made
+}
+pure typed_size(how: Int): Int = if how < 3 { 1 } else { if how < 5 { 2 } else { if how < 8 { 4 } else { 8 } } }
+fn typed_name(how: Int): Bytes {
+  if how == 0 { return "Uint8Array"; }
+  if how == 1 { return "Int8Array"; }
+  if how == 2 { return "Uint8ClampedArray"; }
+  if how == 3 { return "Uint16Array"; }
+  if how == 4 { return "Int16Array"; }
+  if how == 5 { return "Uint32Array"; }
+  if how == 6 { return "Int32Array"; }
+  if how == 7 { return "Float32Array"; }
+  if how == 8 { return "Float64Array"; }
+  if how == 9 { return "BigInt64Array"; }
+  "BigUint64Array"
+}
+# The prototype of a class by its name, if it is one of these.
+fn typed_prototype_named(n: Bytes): Object? {
+  for i in 0 .. 11 { if typed_name(i) == n { return typed_prototype_of(i); } }
+  none
+}
+
+# ---- one of them -------------------------------------------------------------------------------------------
+fn typed_get(o: Typed, i: Int): Value {
+  let at = o.start + i
+  let how = o.how
+  if how == 0 or how == 2 { return real(o.buffer.data.u8[at]); }
+  if how == 1 { return real(o.buffer.data.i8[at]); }
+  if how == 3 { return real(o.buffer.data.u16[at]); }
+  if how == 4 { return real(o.buffer.data.i16[at]); }
+  if how == 5 { return real(o.buffer.data.u32[at]); }
+  if how == 6 { return real(o.buffer.data.i32[at]); }
+  if how == 7 { return o.buffer.data.f32[at]; }
+  if how == 8 { return o.buffer.data.f64[at]; }
+  if how == 9 { return big_of_whole((o.buffer.data.i32[at * 2 + 1] << 32) + o.buffer.data.u32[at * 2]); }
+  big_unsigned(o.buffer.data.u32[at * 2 + 1], o.buffer.data.u32[at * 2])
+}
+fn big_unsigned(high: Int, low: Int): BigInt {
+  let d = array [Int; 3]
+  d[0] = low & 268435455
+  d[1] = (low >> 28) + ((high & 16777215) << 4)
+  d[2] = high >> 24
+  big_made(false, d, 3)
+}
+# The last 64 bits of it.
+fn big_word(a: BigInt): Int { let d = big_twos(a, 3); d[0] + (d[1] << 28) + (d[2] << 56) }
+# What is put into one of them is a number, or a BigInt, before it is known whether there is a place for it.
+fn typed_from_value(o: Typed, v: Value): Value { if o.how > 8 { return big_from(v); } if v is Number { return v; } number_of(v) }
+fn typed_put(o: Typed, i: Int, v: Value) {
+  let y = typed_from_value(o, v)
+  if i >= 0 and i < o.count { typed_store(o.buffer.data, o.how, o.start + i, y) }
+}
+fn typed_store(data: Bytes, how: Int, at: Int, v: Value) {
+  if v is BigInt {
+    let w = big_word(v)
+    data.i32[at * 2] = w
+    data.i32[at * 2 + 1] = w >> 32
+    return;
+  }
+  let x = number_of(v)
+  if how == 7 { data.f32[at] = x; return; }
+  if how == 8 { data.f64[at] = x; return; }
+  if how == 2 { data.u8[at] = to_byte(x); return; }
+  let n = int32(x)
+  if how < 2 { data.u8[at] = n; return; }
+  if how < 5 { data.u16[at] = n; return; }
+  data.i32[at] = n
+}
+# To the nearest, of two as near the even one.
+fn to_byte(x: Float): Int {
+  if x != x or x <= 0.0 { return 0; }
+  if x >= 255.0 { return 255; }
+  let down = number_floor(x)
+  let n = whole(down)
+  if x - down > 0.5 or (x - down == 0.5 and n & 1 == 1) { n + 1 } else { n }
+}
+
+# ---- buffers ------------------------------------------------------------------------------------------------------
+fn new_buffer(n: Int): Buffer {
+  let b = bytes_new(n)
+  for i in 0 .. n >> 3 { b.f64[i] = 0.0 }
+  for i in (n >> 3) << 3 .. n { b.u8[i] = 0 }
+  new Buffer { shape: root(buffer_prototype), fields: array [Value; 0], more: none, data: b, length: n }
+}
+# How many, as an argument says it.
+fn size_said(v: Value, what: Bytes): Int {
+  let x = whole_of(v)
+  if x < 0.0 or x > 9007199254740991.0 { error "RangeError: Invalid {what}" }
+  if x > 4294967296.0 { error "RangeError: Array buffer allocation failed" }
+  whole(x)
+}
+native ArrayBuffer(this, n) { error "TypeError: Constructor ArrayBuffer requires 'new'" }
+native new:ArrayBuffer(of, n, options) {
+  if options is Object { if has_key(options, name "maxByteLength") { error "RangeError: buffers that can be resized are not there yet" } }
+  let b = new_buffer(size_said(n, "array buffer length"))
+  let s = root(prototype_from(of))
+  b.shape = s
+  b
+}
+native ArrayBuffer.isView(this, v) = v is Typed or v is DataView
+fn buffer_in(v: Value, n: Bytes): Buffer { if v is Buffer { return v; } error "TypeError: Method ArrayBuffer.prototype.{n} called on incompatible receiver {quietly(v)}" }
+native ArrayBuffer.get:@species(this) = this
+native ArrayBuffer.prototype.get:byteLength(this) = real(buffer_in(this, "byteLength").length)
+native ArrayBuffer.prototype.get:maxByteLength(this) = real(buffer_in(this, "maxByteLength").length)
+native ArrayBuffer.prototype.get:resizable(this) { buffer_in(this, "resizable"); False }
+native ArrayBuffer.prototype.slice(this, from, to) {
+  let b = buffer_in(this, "slice")
+  let start = place_said(from, b.length, 0)
+  let end = place_said(to, b.length, b.length)
+  let out = new_buffer(if end > start { end - start } else { 0 })
+  bytes_copy(out.data, 0, b.data, start, out.length)
+  out
+}
+
+# ---- how they are made -------------------------------------------------------------------------------------------------
+fn typed_over(s: Shape, how: Int, b: Buffer, start: Int, count: Int): Typed =
+  new Typed { shape: s, fields: array [Value; 0], more: none, buffer: b, start: start, count: count, how: how }
+fn typed_new(how: Int, n: Int): Typed {
+  if n > 536870912 { error "RangeError: Invalid typed array length: {n}" }
+  typed_over(root(typed_prototype_of(how)), how, new_buffer(n * typed_size(how)), 0, n)
+}
+fn typed_made(of: Value, how: Int, v: Value, from: Value, count: Value): Value {
+  let s = root(prototype_from(of))
+  if not (v is Object) {
+    let t = typed_new(how, size_said(v, "typed array length: {quietly(v)}"))
+    t.shape = s
+    return t;
+  }
+  if v is Buffer {
+    let size = typed_size(how)
+    let at = size_said(from, "offset")
+    if at % size != 0 { error "RangeError: start offset of {typed_name(how)} should be a multiple of {size}" }
+    let n = 0
+    if count is Undefined {
+      if v.length % size != 0 { error "RangeError: byte length of {typed_name(how)} should be a multiple of {size}" }
+      if at > v.length { error "RangeError: Start offset {at} is outside the bounds of the buffer" }
+      n = (v.length - at) / size
+    } else {
+      n = size_said(count, "typed array length: {quietly(count)}")
+      if at + n * size > v.length { error "RangeError: Invalid typed array length: {n}" }
+    }
+    return typed_over(s, how, v, at / size, n);
+  }
+  let t = typed_of_items(how, v)
+  t.shape = s
+  t
+}
+# One of what another, an array, or whatever is gone through, has.
+fn typed_of_items(how: Int, v: Object): Typed {
+  if v is Typed {
+    let t = typed_new(how, v.count)
+    typed_copy(t, 0, v)
+    return t;
+  }
+  let all = if v is Array and plainly(v, array_prototype, name "Array.prototype.values") { v } else {
+    let out = new_array(4)
+    let way = get_key(v, key_of_symbol(symbol_iterator), v)
+    if callable(way) { spread_into(out, v) } else { out = listed_copy(v) }
+    out
+  }
+  let t = typed_new(how, all.count)
+  for i in 0 .. t.count { typed_put(t, i, item(all, i)) }
+  t
+}
+fn typed_copy(to: Typed, at: Int, from: Typed) {
+  if (to.how > 8) != (from.how > 8) { error "TypeError: Cannot mix BigInt and other types, use explicit conversions" }
+  if at + from.count > to.count { error "RangeError: offset is out of bounds" }
+  if to.how == from.how or (to.how < 2 and from.how < 3) or (to.how > 8 and from.how > 8) {
+    let size = typed_size(to.how)
+    # They may be over the same bytes.
+    let held = if to.buffer == from.buffer { let b = bytes_new(from.count * size); bytes_copy(b, 0, from.buffer.data, from.start * size, b.length); b } else { from.buffer.data }
+    bytes_copy(to.buffer.data, (to.start + at) * size, held, if to.buffer == from.buffer { 0 } else { from.start * size }, from.count * size)
+    return;
+  }
+  if to.buffer == from.buffer {
+    let all = new_array(from.count)
+    for i in 0 .. from.count { push(all, typed_get(from, i)) }
+    for i in 0 .. all.count { typed_put(to, at + i, item(all, i)) }
+    return;
+  }
+  for i in 0 .. from.count { typed_put(to, at + i, typed_get(from, i)) }
+}
+native Uint8Array(this) { error "TypeError: Constructor Uint8Array requires 'new'" }
+native new:Uint8Array(of, v, from, count) = typed_made(of, 0, v, from, count)
+native Int8Array(this) { error "TypeError: Constructor Int8Array requires 'new'" }
+native new:Int8Array(of, v, from, count) = typed_made(of, 1, v, from, count)
+native Uint8ClampedArray(this) { error "TypeError: Constructor Uint8ClampedArray requires 'new'" }
+native new:Uint8ClampedArray(of, v, from, count) = typed_made(of, 2, v, from, count)
+native Uint16Array(this) { error "TypeError: Constructor Uint16Array requires 'new'" }
+native new:Uint16Array(of, v, from, count) = typed_made(of, 3, v, from, count)
+native Int16Array(this) { error "TypeError: Constructor Int16Array requires 'new'" }
+native new:Int16Array(of, v, from, count) = typed_made(of, 4, v, from, count)
+native Uint32Array(this) { error "TypeError: Constructor Uint32Array requires 'new'" }
+native new:Uint32Array(of, v, from, count) = typed_made(of, 5, v, from, count)
+native Int32Array(this) { error "TypeError: Constructor Int32Array requires 'new'" }
+native new:Int32Array(of, v, from, count) = typed_made(of, 6, v, from, count)
+native Float32Array(this) { error "TypeError: Constructor Float32Array requires 'new'" }
+native new:Float32Array(of, v, from, count) = typed_made(of, 7, v, from, count)
+native Float64Array(this) { error "TypeError: Constructor Float64Array requires 'new'" }
+native new:Float64Array(of, v, from, count) = typed_made(of, 8, v, from, count)
+native BigInt64Array(this) { error "TypeError: Constructor BigInt64Array requires 'new'" }
+native new:BigInt64Array(of, v, from, count) = typed_made(of, 9, v, from, count)
+native BigUint64Array(this) { error "TypeError: Constructor BigUint64Array requires 'new'" }
+native new:BigUint64Array(of, v, from, count) = typed_made(of, 10, v, from, count)
+native hidden.TypedArray(this) { error "TypeError: Abstract class TypedArray not directly constructable" }
+# What there is besides the functions: the class that all of them extend, and what each says of itself.
+fn define_typed() {
+  let all = object_from(native "hidden.TypedArray")
+  for i in 0 .. 11 {
+    let c = object_from(get_key(globals, name(typed_name(i)), globals))
+    set_prototype(c, all)
+    library_part(c, "prototype")
+    let size = real(typed_size(i))
+    define_key(c, name "BYTES_PER_ELEMENT", size, 0)
+    define_key(typed_prototype_of(i), name "BYTES_PER_ELEMENT", size, 0)
+  }
+  # What is as arrays have it, by their length and places alone.
+  as_arrays("at"); as_arrays("copyWithin"); as_arrays("every"); as_arrays("find"); as_arrays("findIndex"); as_arrays("findLast")
+  as_arrays("findLastIndex"); as_arrays("forEach"); as_arrays("includes"); as_arrays("indexOf"); as_arrays("join"); as_arrays("lastIndexOf")
+  as_arrays("reduce"); as_arrays("reduceRight"); as_arrays("reverse"); as_arrays("some"); as_arrays("toLocaleString"); as_arrays("toString")
+  as_arrays("keys"); as_arrays("values"); as_arrays("entries")
+  same_native(typed_prototype, name "values", symbol_iterator)
+  tagged(buffer_prototype, "ArrayBuffer")
+  tagged(view_prototype, "DataView")
+}
+fn as_arrays(n: Bytes) { let k = name(n); let f = get_key(array_prototype, k, array_prototype); put_native(typed_prototype, k, f) }
+
+# ---- their functions -------------------------------------------------------------------------------------------------------
+fn typed_in(v: Value): Typed { if v is Typed { return v; } error "TypeError: this is not a typed array." }
+native TypedArray.prototype.get:buffer(this) = typed_in(this).buffer
+native TypedArray.prototype.get:byteLength(this) { let t = typed_in(this); real(t.count * typed_size(t.how)) }
+native TypedArray.prototype.get:byteOffset(this) { let t = typed_in(this); real(t.start * typed_size(t.how)) }
+native TypedArray.prototype.get:length(this) = real(typed_in(this).count)
+native TypedArray.prototype.get:@toStringTag(this) { if this is Typed { string_of(typed_name(this.how)) } else { Undefined } }
+# Another of the class that `t` is of.
+fn typed_like(t: Typed, n: Int): Typed {
+  let c = get_key(t, name "constructor", t)
+  if c is Undefined { return typed_new(t.how, n); }
+  let s = get_key(c, key_of_symbol(symbol_species), c)
+  let args = new_array(1)
+  push(args, real(n))
+  let v = make_with(if s is Undefined or s is Null { c } else { s }, args)
+  let made = typed_in(v)
+  if made.count < n { error "TypeError: Derived TypedArray constructor created an array which was too small" }
+  made
+}
+native TypedArray.get:@species(this) = this
+native TypedArray.from(this, v, f, on) {
+  let all = new_array(4)
+  let way = get_key(v, key_of_symbol(symbol_iterator), v)
+  if callable(way) { spread_into(all, v) } else { all = listed_copy(v) }
+  typed_with(this, all, f, on)
+}
+native TypedArray.of(this, args...) = typed_with(this, array_of(args), Undefined, Undefined)
+fn typed_with(of: Value, all: Array, f: Value, on: Value): Value {
+  if not makes_objects(of) { not_a_constructor(of) }
+  let args = new_array(1)
+  push(args, real(all.count))
+  let made = make_with(of, args)
+  let t = typed_in(made)
+  for i in 0 .. all.count { let v = item(all, i); let x = if callable(f) { call2(f, on, v, real(i)) } else { v }; typed_put(t, i, x) }
+  t
+}
+native TypedArray.prototype.fill(this, v, from, to) {
+  let t = typed_in(this)
+  let x = typed_from_value(t, v)
+  let start = place_said(from, t.count, 0)
+  let end = place_said(to, t.count, t.count)
+  for i in start .. end { typed_store(t.buffer.data, t.how, t.start + i, x) }
+  t
+}
+native TypedArray.prototype.set(this, v, at) {
+  let t = typed_in(this)
+  let x = whole_of(at)
+  if x < 0.0 or x > real(t.count) { error "RangeError: offset is out of bounds" }
+  let from = whole(x)
+  if v is Typed { typed_copy(t, from, v); return Undefined; }
+  let o = object_of(v)
+  let n = length_of(o)
+  if from + n > t.count { error "RangeError: offset is out of bounds" }
+  for i in 0 .. n { let y = get_at(o, i, o); typed_put(t, from + i, y) }
+  Undefined
+}
+native TypedArray.prototype.subarray(this, from, to) {
+  let t = typed_in(this)
+  let start = place_said(from, t.count, 0)
+  let end = place_said(to, t.count, t.count)
+  let n = if end > start { end - start } else { 0 }
+  let c = get_key(t, name "constructor", t)
+  let args = new_array(3)
+  push(args, t.buffer)
+  push(args, real((t.start + start) * typed_size(t.how)))
+  push(args, real(n))
+  make_with(if c is Undefined { get_key(typed_prototype_of(t.how), name "constructor", t) } else { c }, args)
+}
+native TypedArray.prototype.slice(this, from, to) {
+  let t = typed_in(this)
+  let start = place_said(from, t.count, 0)
+  let end = place_said(to, t.count, t.count)
+  let n = if end > start { end - start } else { 0 }
+  let out = typed_like(t, n)
+  typed_copy(out, 0, typed_over(t.shape, t.how, t.buffer, t.start + start, n))
+  out
+}
+native TypedArray.prototype.map(this, f, on) {
+  let t = typed_in(this)
+  if not callable(f) { error "TypeError: {quietly(f)} is not a function" }
+  let out = typed_like(t, t.count)
+  for i in 0 .. t.count { let x = call3(f, on, typed_get(t, i), real(i), t); typed_put(out, i, x) }
+  out
+}
+native TypedArray.prototype.filter(this, f, on) {
+  let t = typed_in(this)
+  if not callable(f) { error "TypeError: {quietly(f)} is not a function" }
+  let all = new_array(8)
+  for i in 0 .. t.count { let v = typed_get(t, i); let wanted = call3(f, on, v, real(i), t); if truth(wanted) { push(all, v) } }
+  let out = typed_like(t, all.count)
+  for i in 0 .. all.count { typed_put(out, i, item(all, i)) }
+  out
+}
+# In order: of numbers as numbers, with -0 before 0 and NaN last.
+fn typed_sort(t: Typed, f: Value) {
+  if not (f is Undefined or callable(f)) { error "TypeError: The comparison function must be either a function or undefined: {quietly(f)}" }
+  if f is Undefined and t.how < 9 {
+    let xs = array [Float; t.count]
+    for i in 0 .. t.count { let x = typed_get(t, i); if x is Number { xs[i] = x } }
+    let sorted = sorted_numbers(xs)
+    for i in 0 .. t.count { typed_store(t.buffer.data, t.how, t.start + i, sorted[i]) }
+    return;
+  }
+  let all = new_array(t.count)
+  for i in 0 .. t.count { push(all, typed_get(t, i)) }
+  sort_between(all, new_array(all.count), 0, all.count, if f is Undefined { True } else { f })
+  for i in 0 .. all.count { typed_put(t, i, item(all, i)) }
+}
+fn number_before(a: Float, b: Float): Truth {
+  if a < b { return true; }
+  if a == b { return a == 0.0 and 1.0 / a < 1.0 / b; }
+  b != b and a == a
+}
+# By merging, from runs of one up.
+fn sorted_numbers(xs: [Float]): [Float] {
+  let n = xs.room
+  let from = xs
+  let to = array [Float; n]
+  let run = 1
+  while run < n {
+    let at = 0
+    while at < n {
+      let middle = if at + run < n { at + run } else { n }
+      let end = if at + 2 * run < n { at + 2 * run } else { n }
+      let i = at
+      let j = middle
+      for k in at .. end {
+        let left = i < middle
+        if left and j < end { left = not number_before(from[j], from[i]) }
+        if left { to[k] = from[i]; i = i + 1 } else { to[k] = from[j]; j = j + 1 }
+      }
+      at = end
+    }
+    let other = from
+    from = to
+    to = other
+    run = run * 2
+  }
+  from
+}
+native TypedArray.prototype.sort(this, f) { let t = typed_in(this); typed_sort(t, f); t }
+fn typed_again(t: Typed): Typed { let out = typed_new(t.how, t.count); typed_copy(out, 0, t); out }
+native TypedArray.prototype.toSorted(this, f) { let t = typed_again(typed_in(this)); typed_sort(t, f); t }
+native TypedArray.prototype.toReversed(this) {
+  let t = typed_in(this)
+  let out = typed_new(t.how, t.count)
+  for i in 0 .. t.count { typed_put(out, i, typed_get(t, t.count - 1 - i)) }
+  out
+}
+native TypedArray.prototype.with(this, i, v) {
+  let t = typed_in(this)
+  let x = whole_of(i)
+  let y = if x < 0.0 { x + real(t.count) } else { x }
+  let given = typed_from_value(t, v)
+  if y < 0.0 or y >= real(t.count) { error "RangeError: Invalid typed array index" }
+  let out = typed_again(t)
+  typed_put(out, whole(y), given)
+  out
+}
+
+# ---- DataView ----------------------------------------------------------------------------------------------------------------
+native DataView(this) { error "TypeError: Constructor DataView requires 'new'" }
+native new:DataView(of, b, from, count) {
+  if not (b is Buffer) { error "TypeError: First argument to DataView constructor must be an ArrayBuffer" }
+  let at = size_said(from, "offset")
+  if at > b.length { error "RangeError: Start offset {at} is outside the bounds of the buffer" }
+  let n = if count is Undefined { b.length - at } else { size_said(count, "DataView length {quietly(count)}") }
+  if at + n > b.length { error "RangeError: Invalid DataView length {n}" }
+  new DataView { shape: root(prototype_from(of)), fields: array [Value; 0], more: none, buffer: b, start: at, count: n }
+}
+fn view_in(v: Value): DataView { if v is DataView { return v; } error "TypeError: this is not a DataView" }
+native DataView.prototype.get:buffer(this) = view_in(this).buffer
+native DataView.prototype.get:byteLength(this) = real(view_in(this).count)
+native DataView.prototype.get:byteOffset(this) = real(view_in(this).start)
+# A number anywhere, with its first byte the highest unless `little`: by way of one of its own.
+fn view_place(v: DataView, at: Value, size: Int): Int {
+  let x = whole_of(at)
+  if x < 0.0 or x + real(size) > real(v.count) { error "RangeError: Offset is outside the bounds of the DataView" }
+  v.start + whole(x)
+}
+fn view_get(this: Value, how: Int, at: Value, little: Value): Value {
+  let v = view_in(this)
+  let size = typed_size(how)
+  let place = view_place(v, at, size)
+  let one = typed_new(how, 1)
+  for i in 0 .. size { one.buffer.data.u8[if truth(little) { i } else { size - 1 - i }] = v.buffer.data.u8[place + i] }
+  typed_get(one, 0)
+}
+fn view_put(this: Value, how: Int, at: Value, x: Value, little: Value): Value {
+  let v = view_in(this)
+  let size = typed_size(how)
+  let one = typed_new(how, 1)
+  typed_put(one, 0, x)
+  let place = view_place(v, at, size)
+  for i in 0 .. size { v.buffer.data.u8[place + i] = one.buffer.data.u8[if truth(little) { i } else { size - 1 - i }] }
+  Undefined
+}
+native DataView.prototype.getUint8(this, at, little) = view_get(this, 0, at, little)
+native DataView.prototype.setUint8(this, at, v, little) = view_put(this, 0, at, v, little)
+native DataView.prototype.getInt8(this, at, little) = view_get(this, 1, at, little)
+native DataView.prototype.setInt8(this, at, v, little) = view_put(this, 1, at, v, little)
+native DataView.prototype.getUint16(this, at, little) = view_get(this, 3, at, little)
+native DataView.prototype.setUint16(this, at, v, little) = view_put(this, 3, at, v, little)
+native DataView.prototype.getInt16(this, at, little) = view_get(this, 4, at, little)
+native DataView.prototype.setInt16(this, at, v, little) = view_put(this, 4, at, v, little)
+native DataView.prototype.getUint32(this, at, little) = view_get(this, 5, at, little)
+native DataView.prototype.setUint32(this, at, v, little) = view_put(this, 5, at, v, little)
+native DataView.prototype.getInt32(this, at, little) = view_get(this, 6, at, little)
+native DataView.prototype.setInt32(this, at, v, little) = view_put(this, 6, at, v, little)
+native DataView.prototype.getFloat32(this, at, little) = view_get(this, 7, at, little)
+native DataView.prototype.setFloat32(this, at, v, little) = view_put(this, 7, at, v, little)
+native DataView.prototype.getFloat64(this, at, little) = view_get(this, 8, at, little)
+native DataView.prototype.setFloat64(this, at, v, little) = view_put(this, 8, at, v, little)
+native DataView.prototype.getBigInt64(this, at, little) = view_get(this, 9, at, little)
+native DataView.prototype.setBigInt64(this, at, v, little) = view_put(this, 9, at, v, little)
+native DataView.prototype.getBigUint64(this, at, little) = view_get(this, 10, at, little)
+native DataView.prototype.setBigUint64(this, at, v, little) = view_put(this, 10, at, v, little)
+
+# ---- texts as bytes ---------------------------------------------------------------------------------------------------------------
+native TextEncoder(this) { error "TypeError: Class constructor TextEncoder cannot be invoked without 'new'" }
+native new:TextEncoder(of) = bare_object(root(prototype_from(of)))
+native TextEncoder.prototype.get:encoding(this) = string_of("utf-8")
+native TextEncoder.prototype.encode(this, v) {
+  let t = if v is Undefined { no_text } else { text_of(v) }
+  let b = whole_bytes(t.bytes)
+  let out = typed_new(0, b.length)
+  bytes_copy(out.buffer.data, 0, b, 0, b.length)
+  out
+}
+# Half of a pair that stands alone is not of UTF-8: there is U+FFFD instead, which is of three bytes too.
+fn whole_bytes(b: Bytes): Bytes {
+  let i = find_byte(b, 237, 0)
+  while i >= 0 {
+    if b[i + 1] >= 160 {
+      let out = bytes_new(b.length)
+      bytes_copy(out, 0, b, 0, b.length)
+      bytes_put(out, i, 239)
+      bytes_put(out, i + 1, 191)
+      bytes_put(out, i + 2, 189)
+      b = out
+    }
+    i = find_byte(b, 237, i + 3)
+  }
+  b
+}
+native TextDecoder(this) { error "TypeError: Class constructor TextDecoder cannot be invoked without 'new'" }
+native new:TextDecoder(of, label) {
+  if not (label is Undefined) {
+    let t = text_of(label)
+    if t.bytes != "utf-8" and t.bytes != "utf8" and t.bytes != "UTF-8" { error "RangeError: The \"{t.bytes}\" encoding is not supported" }
+  }
+  bare_object(root(prototype_from(of)))
+}
+native TextDecoder.prototype.get:encoding(this) = string_of("utf-8")
+native TextDecoder.prototype.decode(this, v) {
+  if v is Undefined { return no_text; }
+  let b: Buffer? = none
+  let from = 0
+  let n = 0
+  if v is Buffer { b = v; n = v.length }
+  if v is Typed { b = v.buffer; n = v.count * typed_size(v.how); from = v.start * typed_size(v.how) }
+  if v is DataView { b = v.buffer; n = v.count; from = v.start }
+  if not (b is Buffer) { error "TypeError: The \"list\" argument must be an instance of SharedArrayBuffer, ArrayBuffer or ArrayBufferView." }
+  if n >= 3 { if b.data.u8[from] == 239 and b.data.u8[from + 1] == 187 and b.data.u8[from + 2] == 191 { from = from + 3; n = n - 3 } }
+  string_of(utf8_read(b.data, from, from + n))
+}
+# What is no UTF-8 is U+FFFD, once for each longest piece that something could begin with.
+fn utf8_read(b: Bytes, from: Int, to: Int): Bytes {
+  let out = new_text()
+  let i = from
+  while i < to {
+    let c = b.u8[i]
+    let long = if c < 128 { 1 } else { if c >= 194 and c < 224 { 2 } else { if c >= 224 and c < 240 { 3 } else { if c >= 240 and c < 245 { 4 } else { 0 } } } }
+    let there = 1
+    while there < long and i + there < to {
+      let d = b.u8[i + there]
+      let low = if there > 1 { 128 } else { if c == 224 { 160 } else { if c == 240 { 144 } else { 128 } } }
+      let high = if there > 1 { 191 } else { if c == 237 { 159 } else { if c == 244 { 143 } else { 191 } } }
+      if d < low or d > high { long = 0 } else { there = there + 1 }
+    }
+    if long > 0 and there == long { for j in 0 .. long { write_byte(out, b.u8[i + j]) } } else { write_byte(out, 239); write_byte(out, 191); write_byte(out, 189) }
+    i = i + there
+  }
+  written_bytes(out)
+}

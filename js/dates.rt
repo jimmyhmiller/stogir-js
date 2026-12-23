@@ -1,0 +1,391 @@
+# Dates: a time, in milliseconds since 1970 began at Greenwich, or NaN; and what the calendar and the clocks say then,
+# there (UTC) or here. The parts of one are numbered: 0 the year, 1 the month (from 0), 2 the day of it, 3 the hour,
+# 4 the minute, 5 the second, 6 the millisecond, 7 the day of the week.
+kept date_shape: Shape = root(date_prototype)
+fn days_of(year: Float, month: Float): Float {
+  # Whole months past a year go into it; then days as if years began in March, so that a leap day is the last.
+  let y = year + number_floor(month / 12.0)
+  let m = month - number_floor(month / 12.0) * 12.0
+  let from = if m <= 1.0 { y - 1.0 } else { y }
+  let era = number_floor(from / 400.0)
+  let of = from - era * 400.0
+  let march = if m > 1.0 { m - 2.0 } else { m + 10.0 }
+  let day = number_floor((153.0 * march + 2.0) / 5.0)
+  era * 146097.0 + of * 365.0 + number_floor(of / 4.0) - number_floor(of / 100.0) + day - 719468.0
+}
+fn date_time(parts: [Float]): Float {
+  let days = days_of(parts[0], parts[1]) + parts[2] - 1.0
+  days * 86400000.0 + parts[3] * 3600000.0 + parts[4] * 60000.0 + parts[5] * 1000.0 + parts[6]
+}
+fn date_parts(t: Float): [Float] {
+  let p = array [Float; 8]
+  let days = number_floor(t / 86400000.0)
+  let left = t - days * 86400000.0
+  p[3] = number_floor(left / 3600000.0)
+  p[4] = number_floor(left / 60000.0) - p[3] * 60.0
+  p[5] = number_floor(left / 1000.0) - p[3] * 3600.0 - p[4] * 60.0
+  p[6] = left - number_floor(left / 1000.0) * 1000.0
+  p[7] = days + 4.0 - number_floor((days + 4.0) / 7.0) * 7.0
+  let z = days + 719468.0
+  let era = number_floor(z / 146097.0)
+  let of = z - era * 146097.0
+  let year = number_floor((of - number_floor(of / 1460.0) + number_floor(of / 36524.0) - number_floor(of / 146096.0)) / 365.0)
+  let day = of - (365.0 * year + number_floor(year / 4.0) - number_floor(year / 100.0))
+  let march = number_floor((5.0 * day + 2.0) / 153.0)
+  p[2] = day - number_floor((153.0 * march + 2.0) / 5.0) + 1.0
+  p[1] = if march < 10.0 { march + 2.0 } else { march - 10.0 }
+  p[0] = year + era * 400.0 + (if p[1] <= 1.0 { 1.0 } else { 0.0 })
+  p
+}
+fn ahead(t: Float): Float = real(zone_ahead(number_floor(t / 1000.0))) * 1000.0
+fn here(t: Float): Float = t + ahead(t)
+# The time it is somewhere when the clocks here say `t`.
+fn from_here(t: Float): Float {
+  if t - t != 0.0 { return t; }
+  let guess = t - ahead(t)
+  let first = ahead(guess)
+  let other = t - first
+  if ahead(other) == first { return other; }
+  # Clocks that skip this time: as they were before that.
+  t - ahead(guess - 86400000.0)
+}
+fn clipped(t: Float): Float = if t - t != 0.0 or t > 8640000000000000.0 or t < -8640000000000000.0 { 0.0 / 0.0 } else { whole_number(t) + 0.0 }
+fn date_this(v: Value): Date { if v is Date { return v; } error "TypeError: this is not a Date object." }
+fn date_part(v: Value, at: Int, utc: Truth): Value {
+  let d = date_this(v)
+  if d.time != d.time { return d.time; }
+  let p = date_parts(if utc { d.time } else { here(d.time) })
+  p[at]
+}
+# The parts from `at` on that are given, put in; `most`: how many a function of the name takes.
+fn date_put(v: Value, args: Words, at: Int, most: Int, utc: Truth): Value {
+  let d = date_this(v)
+  let t = d.time
+  let given = array [Float; 4]
+  let n = if args.count < most { args.count } else { most }
+  for i in 0 .. n { let x = whole_of(args[i]); given[i] = x }
+  if n == 0 { d.time = 0.0 / 0.0; return d.time; }
+  if t != t { if at != 0 { return t; } t = 0.0 } else { if not utc { t = here(t) } }
+  let p = date_parts(t)
+  for i in 0 .. n { p[at + i] = given[i] }
+  let to = date_time(p)
+  d.time = clipped(if utc { to } else { from_here(to) })
+  d.time
+}
+fn time_of_parts(args: Words, utc: Truth): Float {
+  let p = array [Float; 8]
+  p[2] = 1.0
+  for i in 0 .. args.count { if i < 7 { let x = whole_of(args[i]); p[i] = x } }
+  if p[0] >= 0.0 and p[0] <= 99.0 { p[0] = p[0] + 1900.0 }
+  let t = date_time(p)
+  clipped(if utc { t } else { from_here(t) })
+}
+
+native Date(this) = date_text(milliseconds_since_1970(), 3)
+native new:Date(of, args...) {
+  let s = root(prototype_from(of))
+  let t = milliseconds_since_1970()
+  if args.count == 1 {
+    let v = args[0]
+    if v is Date { t = v.time } else {
+      let x = primitive_of(v, name "default")
+      if is_string(x) { t = date_said(bytes_of(x)) } else { let n = number_of(x); t = clipped(n) }
+    }
+  }
+  if args.count > 1 { t = time_of_parts(args, false) }
+  new Date { shape: s, fields: array [Value; 0], more: none, time: t }
+}
+native Date.now(this) = milliseconds_since_1970()
+native Date.UTC(this, args...) = if args.count == 0 { 0.0 / 0.0 } else { time_of_parts(args, true) }
+native Date.parse(this, v) { let s = text_of(v); date_said(s.bytes) }
+native Date.prototype.getTime(this) = date_this(this).time
+native Date.prototype.valueOf(this) = date_this(this).time
+native Date.prototype.setTime(this, v) { let d = date_this(this); let x = number_of(v); d.time = clipped(x); d.time }
+native Date.prototype.getTimezoneOffset(this) { let d = date_this(this); if d.time != d.time { d.time } else { 0.0 - ahead(d.time) / 60000.0 } }
+native Date.prototype.getYear(this) { let y = date_part(this, 0, false); if y is Number { y - 1900.0 } else { y } }
+native Date.prototype.getDay(this) = date_part(this, 7, false)
+native Date.prototype.getUTCDay(this) = date_part(this, 7, true)
+native Date.prototype.getFullYear(this) = date_part(this, 0, false)
+native Date.prototype.getUTCFullYear(this) = date_part(this, 0, true)
+native Date.prototype.setFullYear(this, args...) = date_put(this, args, 0, 3, false)
+native Date.prototype.setUTCFullYear(this, args...) = date_put(this, args, 0, 3, true)
+native Date.prototype.setYear(this, y) {
+  let x = number_of(y)
+  let whole_year = if x == x { whole_number(x) } else { x }
+  let args = new_array(1)
+  push(args, if whole_year >= 0.0 and whole_year <= 99.0 { whole_year + 1900.0 } else { x })
+  call_with(native "Date.prototype.setFullYear", this, args)
+}
+native Date.prototype.getMonth(this) = date_part(this, 1, false)
+native Date.prototype.getUTCMonth(this) = date_part(this, 1, true)
+native Date.prototype.setMonth(this, args...) = date_put(this, args, 1, 2, false)
+native Date.prototype.setUTCMonth(this, args...) = date_put(this, args, 1, 2, true)
+native Date.prototype.getDate(this) = date_part(this, 2, false)
+native Date.prototype.getUTCDate(this) = date_part(this, 2, true)
+native Date.prototype.setDate(this, args...) = date_put(this, args, 2, 1, false)
+native Date.prototype.setUTCDate(this, args...) = date_put(this, args, 2, 1, true)
+native Date.prototype.getHours(this) = date_part(this, 3, false)
+native Date.prototype.getUTCHours(this) = date_part(this, 3, true)
+native Date.prototype.setHours(this, args...) = date_put(this, args, 3, 4, false)
+native Date.prototype.setUTCHours(this, args...) = date_put(this, args, 3, 4, true)
+native Date.prototype.getMinutes(this) = date_part(this, 4, false)
+native Date.prototype.getUTCMinutes(this) = date_part(this, 4, true)
+native Date.prototype.setMinutes(this, args...) = date_put(this, args, 4, 3, false)
+native Date.prototype.setUTCMinutes(this, args...) = date_put(this, args, 4, 3, true)
+native Date.prototype.getSeconds(this) = date_part(this, 5, false)
+native Date.prototype.getUTCSeconds(this) = date_part(this, 5, true)
+native Date.prototype.setSeconds(this, args...) = date_put(this, args, 5, 2, false)
+native Date.prototype.setUTCSeconds(this, args...) = date_put(this, args, 5, 2, true)
+native Date.prototype.getMilliseconds(this) = date_part(this, 6, false)
+native Date.prototype.getUTCMilliseconds(this) = date_part(this, 6, true)
+native Date.prototype.setMilliseconds(this, args...) = date_put(this, args, 6, 1, false)
+native Date.prototype.setUTCMilliseconds(this, args...) = date_put(this, args, 6, 1, true)
+
+# ---- as texts -----------------------------------------------------------------------------------------------
+fn digits_of(x: Float, n: Int): Bytes {
+  let t = number_bytes(if x < 0.0 { 0.0 - x } else { x })
+  if t.length < n { zeros(n - t.length) + t } else { t }
+}
+fn name_in(all: Bytes, at: Float): Bytes = cut(all, whole(at) * 3, whole(at) * 3 + 3)
+fn year_text(y: Float): Bytes = if y < 0.0 { "-" + digits_of(y, 6) } else { digits_of(y, 4) }
+fn day_text(p: [Float]): Bytes = "{name_in("SunMonTueWedThuFriSat", p[7])} {name_in("JanFebMarAprMayJunJulAugSepOctNovDec", p[1])} {digits_of(p[2], 2)} {year_text(p[0])}"
+fn clock_text(p: [Float]): Bytes = "{digits_of(p[3], 2)}:{digits_of(p[4], 2)}:{digits_of(p[5], 2)}"
+fn zone_text(t: Float): Bytes {
+  let minutes = ahead(t) / 60000.0
+  let far = if minutes < 0.0 { 0.0 - minutes } else { minutes }
+  let hours = number_floor(far / 60.0)
+  "GMT{if minutes < 0.0 { "-" } else { "+" }}{digits_of(hours, 2)}{digits_of(far - hours * 60.0, 2)} ({zone_long(zone_name(number_floor(t / 1000.0)))})"
+}
+# The zones whose long names are known; the others go by the short one the machine has for them.
+fn zone_long(n: Bytes): Bytes {
+  if n == "UTC" { return "Coordinated Universal Time"; }
+  if n == "GMT" { return "Greenwich Mean Time"; }
+  if n == "EST" { return "Eastern Standard Time"; }
+  if n == "EDT" { return "Eastern Daylight Time"; }
+  if n == "CST" { return "Central Standard Time"; }
+  if n == "CDT" { return "Central Daylight Time"; }
+  if n == "MST" { return "Mountain Standard Time"; }
+  if n == "MDT" { return "Mountain Daylight Time"; }
+  if n == "PST" { return "Pacific Standard Time"; }
+  if n == "PDT" { return "Pacific Daylight Time"; }
+  if n == "BST" { return "British Summer Time"; }
+  if n == "CET" { return "Central European Standard Time"; }
+  if n == "CEST" { return "Central European Summer Time"; }
+  n
+}
+# `how`: 1 the day, 2 the time, 3 both.
+fn date_text(t: Float, how: Int): String {
+  if t != t { return string_of("Invalid Date"); }
+  let p = date_parts(here(t))
+  if how == 1 { return string_of(day_text(p)); }
+  if how == 2 { return string_of("{clock_text(p)} {zone_text(t)}"); }
+  string_of("{day_text(p)} {clock_text(p)} {zone_text(t)}")
+}
+fn iso_text(t: Float): Bytes {
+  let p = date_parts(t)
+  let y = p[0]
+  let year = if y >= 0.0 and y <= 9999.0 { digits_of(y, 4) } else { "{if y < 0.0 { "-" } else { "+" }}{digits_of(y, 6)}" }
+  "{year}-{digits_of(p[1] + 1.0, 2)}-{digits_of(p[2], 2)}T{clock_text(p)}.{digits_of(p[6], 3)}Z"
+}
+native Date.prototype.toString(this) = date_text(date_this(this).time, 3)
+native Date.prototype.toDateString(this) = date_text(date_this(this).time, 1)
+native Date.prototype.toTimeString(this) = date_text(date_this(this).time, 2)
+native Date.prototype.toISOString(this) { let t = date_this(this).time; if t != t { error "RangeError: Invalid time value" } string_of(iso_text(t)) }
+native Date.prototype.toJSON(this) {
+  let x = primitive_of(this, name "number")
+  if x is Number { if x - x != 0.0 { return Null; } }
+  let f = get_key(this, name "toISOString", this)
+  if not callable(f) { error "TypeError: toISOString is not a function" }
+  call0(f, this)
+}
+native Date.prototype.toUTCString(this) {
+  let t = date_this(this).time
+  if t != t { return string_of("Invalid Date"); }
+  let p = date_parts(t)
+  string_of("{name_in("SunMonTueWedThuFriSat", p[7])}, {digits_of(p[2], 2)} {name_in("JanFebMarAprMayJunJulAugSepOctNovDec", p[1])} {year_text(p[0])} {clock_text(p)} GMT")
+}
+native Date.prototype.@toPrimitive(this, hint) {
+  if not (this is Object) { error "TypeError: Date.prototype[Symbol.toPrimitive] called on non-object" }
+  let how = if is_string(hint) { bytes_of(hint) } else { "" }
+  if how != "default" and how != "string" and how != "number" { error "TypeError: Invalid hint: {quietly(hint)}" }
+  let first = get_key(this, if how == "number" { name "valueOf" } else { name "toString" }, this)
+  if callable(first) { let given = call0(first, this); if not (given is Object) { return given; } }
+  let second = get_key(this, if how == "number" { name "toString" } else { name "valueOf" }, this)
+  if callable(second) { let given = call0(second, this); if not (given is Object) { return given; } }
+  error "TypeError: Cannot convert object to primitive value"
+}
+# As in the United States, where nothing else is asked for.
+fn local_text(v: Value, locales: Value, options: Value, how: Int): Value {
+  let t = date_this(v).time
+  only_here(locales, options, "")
+  if t != t { return string_of("Invalid Date"); }
+  let p = date_parts(here(t))
+  let day = "{number_bytes(p[1] + 1.0)}/{number_bytes(p[2])}/{number_bytes(p[0])}"
+  let hour = if p[3] == 0.0 { 12.0 } else { if p[3] > 12.0 { p[3] - 12.0 } else { p[3] } }
+  let clock = "{number_bytes(hour)}:{digits_of(p[4], 2)}:{digits_of(p[5], 2)} {if p[3] < 12.0 { "AM" } else { "PM" }}"
+  string_of(if how == 1 { day } else { if how == 2 { clock } else { "{day}, {clock}" } })
+}
+native Date.prototype.toLocaleDateString(this, locales, options) = local_text(this, locales, options, 1)
+native Date.prototype.toLocaleTimeString(this, locales, options) = local_text(this, locales, options, 2)
+native Date.prototype.toLocaleString(this, locales, options) = local_text(this, locales, options, 3)
+
+# ---- from texts ------------------------------------------------------------------------------------------------
+object Saying { t: Bytes, var at: Int, var bad: Truth }
+# So many digits, from `least` to `most`; else it is bad.
+fn digits_next(r: Saying, least: Int, most: Int): Float {
+  let from = r.at
+  let x = 0.0
+  while r.at - from < most and digit_there(r.t, r.at) { x = x * 10.0 + real(r.t[r.at] - 48); r.at = r.at + 1 }
+  if r.at - from < least { r.bad = true }
+  x
+}
+fn passes(r: Saying, c: Int): Truth { if byte_or(r.t, r.at) == c { r.at = r.at + 1; true } else { false } }
+fn date_said(t: Bytes): Float {
+  let x = iso_said(t)
+  if x == x { x } else { loosely_said(t) }
+}
+fn iso_said(t: Bytes): Float {
+  let r = new Saying { t: t, at: 0, bad: false }
+  let p = array [Float; 8]
+  p[2] = 1.0
+  let first = byte_or(t, 0)
+  if first == 43 or first == 45 { r.at = 1; p[0] = digits_next(r, 6, 6); if first == 45 { p[0] = 0.0 - p[0] } } else { p[0] = digits_next(r, 4, 4) }
+  if passes(r, 45) { p[1] = digits_next(r, 2, 2) - 1.0; if passes(r, 45) { p[2] = digits_next(r, 2, 2) } }
+  let utc = true
+  let off = 0.0
+  if passes(r, 84) or passes(r, 116) or (byte_or(t, r.at) == 32 and digit_there(t, r.at + 1) and passes(r, 32)) {
+    utc = false
+    p[3] = digits_next(r, 2, 2)
+    if not passes(r, 58) { r.bad = true }
+    p[4] = digits_next(r, 2, 2)
+    if passes(r, 58) {
+      p[5] = digits_next(r, 2, 2)
+      if passes(r, 46) {
+        let from = r.at
+        let x = digits_next(r, 1, 3)
+        let n = r.at - from
+        p[6] = if n == 1 { x * 100.0 } else { if n == 2 { x * 10.0 } else { x } }
+        while digit_there(t, r.at) { r.at = r.at + 1 }
+      }
+    }
+    if passes(r, 90) or passes(r, 122) { utc = true } else {
+      let sign = byte_or(t, r.at)
+      if sign == 43 or sign == 45 {
+        r.at = r.at + 1
+        utc = true
+        let hours = digits_next(r, 2, 2)
+        passes(r, 58)
+        off = hours * 60.0 + digits_next(r, 2, 2)
+        if sign == 45 { off = 0.0 - off }
+      }
+    }
+  }
+  if r.bad or r.at < t.length or p[1] < 0.0 or p[1] > 11.0 or p[2] < 1.0 or p[2] > 31.0 or p[3] > 24.0 or p[4] > 59.0 or p[5] > 59.0 { return 0.0 / 0.0; }
+  if p[3] == 24.0 and p[4] + p[5] + p[6] > 0.0 { return 0.0 / 0.0; }
+  let x = date_time(p)
+  clipped(if utc { x - off * 60000.0 } else { from_here(x) })
+}
+# The others there are: "Dec 25, 1995", "25 December 1995 13:30 GMT+0200", "12/25/1995 1:30 PM", "1995/12/25".
+fn loosely_said(t: Bytes): Float {
+  let r = new Saying { t: t, at: 0, bad: false }
+  let bad = 0.0 / 0.0
+  let p = array [Float; 8]
+  let numbers = array [Float; 3]
+  let longs = array [Int; 3]
+  let count = 0
+  let month = -1.0
+  let utc = false
+  let off = 0.0
+  let timed = false
+  while r.at < t.length {
+    let c = t[r.at]
+    if digit_there(t, r.at) {
+      let from = r.at
+      let x = digits_next(r, 1, 15)
+      if byte_or(t, r.at) == 58 and not timed {
+        timed = true
+        p[3] = x
+        r.at = r.at + 1
+        p[4] = digits_next(r, 1, 2)
+        if passes(r, 58) { p[5] = digits_next(r, 1, 2); if passes(r, 46) { let start = r.at; let part = digits_next(r, 1, 3); p[6] = if r.at - start == 1 { part * 100.0 } else { if r.at - start == 2 { part * 10.0 } else { part } } } }
+      } else {
+        if count == 3 { return bad; }
+        numbers[count] = x
+        longs[count] = r.at - from
+        count = count + 1
+      }
+    } else {
+      if c == 40 { let end = find_byte(t, 41, r.at); r.at = if end < 0 { t.length } else { end + 1 } } else {
+        if (c == 43 or c == 45) and (timed or utc) and digit_there(t, r.at + 1) {
+          r.at = r.at + 1
+          let from = r.at
+          let x = digits_next(r, 1, 4)
+          let n = r.at - from
+          off = if n < 3 { x * 60.0 } else { number_floor(x / 100.0) * 60.0 + x - number_floor(x / 100.0) * 100.0 }
+          if n < 3 and passes(r, 58) { off = off + digits_next(r, 2, 2) }
+          if c == 45 { off = 0.0 - off }
+          utc = true
+        } else {
+          let from = r.at
+          while r.at < t.length and digit_of(byte_or(t, r.at)) > 9 and digit_of(byte_or(t, r.at)) < 36 { r.at = r.at + 1 }
+          if r.at == from { r.at = r.at + 1 } else {
+            let w = lowered(cut(t, from, r.at))
+            let m = if w.length < 3 { -1 } else { place_in("janfebmaraprmayjunjulaugsepoctnovdec", cut(w, 0, 3)) }
+            if m >= 0 { month = real(m) } else {
+              if w == "gmt" or w == "utc" or w == "z" or w == "ut" { utc = true } else {
+                if w == "pm" { if p[3] < 12.0 { p[3] = p[3] + 12.0 } } else {
+                  if w == "am" { if p[3] == 12.0 { p[3] = 0.0 } } else {
+                    let known = if w.length < 3 { w == "t" and count == 3 } else { place_in("sunmontuewedthufrisat", cut(w, 0, 3)) >= 0 }
+                    if not known and count == 0 and month < 0.0 { return bad; }
+                    if w == "est" { utc = true; off = -300.0 }
+                    if w == "edt" or w == "cst" { utc = true; off = if w == "edt" { -240.0 } else { -360.0 } }
+                    if w == "cdt" { utc = true; off = -300.0 }
+                    if w == "mst" { utc = true; off = -420.0 }
+                    if w == "mdt" { utc = true; off = -360.0 }
+                    if w == "pst" { utc = true; off = -480.0 }
+                    if w == "pdt" { utc = true; off = -420.0 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if r.bad { return bad; }
+  let year = 2001.0
+  let long = 4
+  if month >= 0.0 {
+    if count == 0 { return bad; }
+    p[2] = 1.0
+    if longs[0] > 2 { year = numbers[0]; long = longs[0]; if count > 1 { p[2] = numbers[1] } } else {
+      p[2] = numbers[0]
+      if count > 1 { year = numbers[1]; long = longs[1] }
+    }
+  } else {
+    if count < 2 { return bad; }
+    if longs[0] > 2 { year = numbers[0]; month = numbers[1] - 1.0; p[2] = if count > 2 { numbers[2] } else { 1.0 } } else {
+      month = numbers[0] - 1.0
+      p[2] = numbers[1]
+      if count > 2 { year = numbers[2]; long = longs[2] }
+    }
+  }
+  if long < 3 { year = year + (if year < 50.0 { 2000.0 } else { 1900.0 }) }
+  p[0] = year
+  p[1] = month
+  if month > 11.0 or month < 0.0 or p[2] < 1.0 or p[2] > 31.0 or p[3] > 24.0 or p[4] > 59.0 or p[5] > 59.0 { return bad; }
+  let x = date_time(p)
+  clipped(if utc { x - off * 60000.0 } else { from_here(x) })
+}
+fn lowered(t: Bytes): Bytes {
+  let to = bytes_new(t.length)
+  for i in 0 .. t.length { bytes_put(to, i, if t[i] >= 65 and t[i] <= 90 { t[i] + 32 } else { t[i] }) }
+  to
+}
+# Which three letters of `all` the text is, or -1.
+fn place_in(all: Bytes, t: Bytes): Int {
+  let i = 0
+  while i < all.length { if matches_at(all, i, t) { return i / 3; } i = i + 3 }
+  -1
+}

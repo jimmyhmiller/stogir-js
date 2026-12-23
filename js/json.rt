@@ -187,7 +187,7 @@ native JSON.stringify(this, v, by, space) {
 # Whether there was anything to write of it.
 fn json_write(w: Writing, holder: Object, k: Key, value: Value): Truth {
   let v = value
-  if v is Object { let f = get_key(v, name "toJSON", v); if callable(f) { v = call1(f, v, value_of_key(k)) } }
+  if v is Object or v is BigInt { let f = get_key(v, name "toJSON", v); if callable(f) { v = call1(f, v, value_of_key(k)) } }
   if not (w.by is Undefined) { v = call2(w.by, holder, value_of_key(k), v) }
   if v is Boxed { if is_string(v.value) { v = text_of(v) } else { if v.value is Number { v = number_of(v) } else { v = v.value } } }
   if v is Null { write(w.out, "null"); return true; }
@@ -195,11 +195,12 @@ fn json_write(w: Writing, holder: Object, k: Key, value: Value): Truth {
   if v is False { write(w.out, "false"); return true; }
   if v is Number { if v - v == 0.0 { write(w.out, number_string(v).bytes) } else { write(w.out, "null") } return true; }
   if is_string(v) { json_quote(w.out, flat(v)); return true; }
+  if v is BigInt { error "TypeError: Do not know how to serialize a BigInt" }
   if v is Function { return false; }
   if v is Object {
     for i in 0 .. w.within.count { if item(w.within, i) == v { error "TypeError: Converting circular structure to JSON" } }
     push(w.within, v)
-    if v is Array { json_items(w, v) } else { json_fields(w, v) }
+    if is_array(v) { json_items(w, if v is Array { v } else { listed(v) }) } else { json_fields(w, v) }
     w.within.count = w.within.count - 1
     return true;
   }

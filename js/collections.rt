@@ -33,9 +33,21 @@ fn put_items(c: Collection, from: Value) {
 fn found_or_undefined(h: Hash, k: Value): Value { let v = hash_get(h, k); if v is none { Undefined } else { v } }
 native Map.prototype.get(this, k) = found_or_undefined(table_in(this, 0, "Map.prototype.get"), k)
 native Map.prototype.set(this, k, v) { hash_put(table_in(this, 0, "Map.prototype.set"), k, v); this }
+fn kept_or_put(h: Hash, k: Value, v: Value): Value {
+  if hash_place(h, k) >= 0 { return found_or_undefined(h, k); }
+  hash_put(h, k, v)
+  v
+}
+fn kept_or_made(h: Hash, k: Value, f: Value): Value {
+  if hash_place(h, k) >= 0 { return found_or_undefined(h, k); }
+  let v = call1(f, Undefined, k)
+  hash_put(h, k, v)
+  v
+}
 native Map.prototype.has(this, k) = hash_place(table_in(this, 0, "Map.prototype.has"), k) >= 0
 native Map.prototype.delete(this, k) = hash_remove(table_in(this, 0, "Map.prototype.delete"), k)
 native Map.prototype.clear(this) { hash_clear(table_in(this, 0, "Map.prototype.clear")); Undefined }
+native Map.get:@species(this) = this
 native Map.prototype.get:size(this) = real(table_in(this, 0, "get Map.prototype.size").live)
 native Map.prototype.keys(this) = iterating(table_in(this, 0, "Map.prototype.keys"), 4)
 native Map.prototype.values(this) = iterating(table_in(this, 0, "Map.prototype.values"), 3)
@@ -51,6 +63,7 @@ native Set.prototype.add(this, v) { hash_put(table_in(this, 1, "Set.prototype.ad
 native Set.prototype.has(this, v) = hash_place(table_in(this, 1, "Set.prototype.has"), v) >= 0
 native Set.prototype.delete(this, v) = hash_remove(table_in(this, 1, "Set.prototype.delete"), v)
 native Set.prototype.clear(this) { hash_clear(table_in(this, 1, "Set.prototype.clear")); Undefined }
+native Set.get:@species(this) = this
 native Set.prototype.get:size(this) = real(table_in(this, 1, "get Set.prototype.size").live)
 native Set.prototype.values(this) = iterating(table_in(this, 1, "Set.prototype.values"), 4)
 native Set.prototype.entries(this) = iterating(table_in(this, 1, "Set.prototype.entries"), 5)
@@ -64,6 +77,8 @@ native Set.prototype.forEach(this, f, on) {
 fn weak_key(v: Value): Value { if v is Object or v is Symbol { return v; } error "TypeError: Invalid value used as weak map key" }
 native WeakMap.prototype.get(this, k) = found_or_undefined(table_in(this, 2, "WeakMap.prototype.get"), k)
 native WeakMap.prototype.set(this, k, v) { hash_put(table_in(this, 2, "WeakMap.prototype.set"), weak_key(k), v); this }
+native WeakMap.prototype.getOrInsert(this, k, v) = kept_or_put(table_in(this, 2, "WeakMap.prototype.getOrInsert"), weak_key(k), v)
+native WeakMap.prototype.getOrInsertComputed(this, k, f) { let h = table_in(this, 2, "WeakMap.prototype.getOrInsertComputed"); let key = weak_key(k); kept_or_made(h, key, wanted_function(f)) }
 native WeakMap.prototype.has(this, k) = hash_place(table_in(this, 2, "WeakMap.prototype.has"), k) >= 0
 native WeakMap.prototype.delete(this, k) = hash_remove(table_in(this, 2, "WeakMap.prototype.delete"), k)
 native WeakSet.prototype.add(this, v) { hash_put(table_in(this, 3, "WeakSet.prototype.add"), weak_key(v), v); this }

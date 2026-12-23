@@ -146,18 +146,37 @@ fn concat(a: Value, b: Value): Value {
 }
 
 # ---- by UTF-16's units ----------------------------------------------------------------------------------
+# The place last asked for: that many units from the start of a text, and that many bytes. Programs go along a text a unit at a
+# time, or back and forth near one place, so the next is found from there.
+object Near { var text: String?, var unit: Int, var at: Int }
+kept near: Near = new Near { text: none, unit: 0, at: 0 }
+fn come_near(s: String, from_start: Truth) {
+  let last = near.text
+  if last is String { if last == s and not from_start { return; } }
+  near.text = s
+  near.unit = 0
+  near.at = 0
+}
 # Of a text that is not ASCII, where in its bytes the `i`th unit is: that of the character it is half of.
 fn byte_at(s: String, i: Int): Int {
   if is_ascii(s) { return i; }
-  let at = 0
-  let n = 0
+  come_near(s, i < near.unit >> 1)
+  let at = near.at
+  let n = near.unit
+  while n > i {
+    at = at - 1
+    while s.bytes[at] & 192 == 128 { at = at - 1 }
+    n = n - (if s.bytes[at] >= 240 { 2 } else { 1 })
+  }
   while at < s.bytes.length {
     let long = width_at(s.bytes, at)
     let units = if long == 4 { 2 } else { 1 }
-    if n + units > i { return at; }
+    if n + units > i { near.at = at; near.unit = n; return at; }
     n = n + units
     at = at + long
   }
+  near.at = at
+  near.unit = n
   at
 }
 fn width_at(b: Bytes, at: Int): Int {
@@ -177,8 +196,12 @@ fn point_at(b: Bytes, at: Int): Int {
 # How many units there are before byte `at`.
 fn units_before(s: String, at: Int): Int {
   if is_ascii(s) { return at; }
-  let n = 0
-  for i in 0 .. at { let c = s.bytes[i]; if c < 128 or c >= 192 { n = n + (if c >= 240 { 2 } else { 1 }) } }
+  come_near(s, at < near.at >> 1)
+  let n = near.unit
+  if at < near.at { for i in at .. near.at { let c = s.bytes[i]; if c < 128 or c >= 192 { n = n - (if c >= 240 { 2 } else { 1 }) } } }
+  else { for i in near.at .. at { let c = s.bytes[i]; if c < 128 or c >= 192 { n = n + (if c >= 240 { 2 } else { 1 }) } } }
+  near.at = at
+  near.unit = n
   n
 }
 # The `i`th unit; it is there.
@@ -187,7 +210,7 @@ fn unit_at(s: String, i: Int): Int {
   let at = byte_at(s, i)
   let c = point_at(s.bytes, at)
   if c < 65536 { return c; }
-  if units_before(s, at) == i { 55296 + ((c - 65536) >> 10) } else { 56320 + ((c - 65536) & 1023) }
+  if near.unit == i { 55296 + ((c - 65536) >> 10) } else { 56320 + ((c - 65536) & 1023) }
 }
 fn unit_text(u: Int): String {
   if u < 128 {
@@ -251,7 +274,14 @@ kept symbol_async_iterator: Symbol = new_symbol("Symbol.asyncIterator")
 kept symbol_has_instance: Symbol = new_symbol("Symbol.hasInstance")
 kept symbol_to_primitive: Symbol = new_symbol("Symbol.toPrimitive")
 kept symbol_to_string_tag: Symbol = new_symbol("Symbol.toStringTag")
+kept symbol_match: Symbol = new_symbol("Symbol.match")
+kept symbol_match_all: Symbol = new_symbol("Symbol.matchAll")
+kept symbol_replace: Symbol = new_symbol("Symbol.replace")
+kept symbol_search: Symbol = new_symbol("Symbol.search")
+kept symbol_split: Symbol = new_symbol("Symbol.split")
 kept symbol_species: Symbol = new_symbol("Symbol.species")
+kept symbol_spreadable: Symbol = new_symbol("Symbol.isConcatSpreadable")
+kept symbol_unscopables: Symbol = new_symbol("Symbol.unscopables")
 fn hash_of_string(s: String): Int {
   if s.hash == 0 { s.hash = text_hash(s.bytes) }
   s.hash

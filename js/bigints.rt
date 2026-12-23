@@ -1,0 +1,433 @@
+# Whole numbers of any size. `digits` are of 28 bits, the least first, `count` of them, the last of which is
+# not 0: so 0 has none, and is not negative. A product of two digits, and what is carried, is far from
+# what 64 bits hold.
+object BigInt { negative: Truth, digits: [Int], count: Int }
+kept bigint_prototype: Object = new_object(object_prototype)
+
+fn big_made(negative: Truth, digits: [Int], n: Int): BigInt {
+  while n > 0 and digits[n - 1] == 0 { n = n - 1 }
+  new BigInt { negative: negative and n > 0, digits: digits, count: n }
+}
+fn big_of_whole(x: Int): BigInt {
+  let d = array [Int; 3]
+  let y = if x < 0 { -x } else { x }
+  d[0] = y & 268435455
+  d[1] = (y >> 28) & 268435455
+  d[2] = (y >> 56) & 255
+  big_made(x < 0, d, 3)
+}
+# Of a number that is whole: exactly.
+fn big_of_number(x: Float): BigInt {
+  let y = if x < 0.0 { -x } else { x }
+  let d = array [Int; 40]
+  let n = 0
+  while y > 0.0 { let low = number_fmod(y, 268435456.0); d[n] = whole(low); y = (y - low) / 268435456.0; n = n + 1 }
+  big_made(x < 0.0, d, n)
+}
+fn bit_count(a: BigInt): Int {
+  if a.count == 0 { return 0; }
+  let top = a.digits[a.count - 1]
+  let n = 0
+  while top > 0 { top = top >> 1; n = n + 1 }
+  n + (a.count - 1) * 28
+}
+# The nearest number, or of two as near, the even one.
+fn number_of_big(a: BigInt): Float {
+  let bits = bit_count(a)
+  if bits > 1024 { return if a.negative { -1.0 / 0.0 } else { 1.0 / 0.0 }; }
+  if bits < 54 {
+    let x = 0.0
+    for i in 0 .. a.count { x = x * 268435456.0 + real(a.digits[a.count - 1 - i]) }
+    return if a.negative { -x } else { x };
+  }
+  # 54 bits of it, and whether there is anything below them.
+  let low = bits - 54
+  let top = big_right_plain(a, low)
+  let m = (top.digits[0] ^ 0) + (top.digits[1] << 28)
+  let left = false
+  for i in 0 .. a.count { if (i + 1) * 28 <= low { if a.digits[i] != 0 { left = true } } else { if i * 28 < low { if a.digits[i] & ((1 << (low - i * 28)) - 1) != 0 { left = true } } } }
+  let half = m & 1 == 1
+  m = m >> 1
+  if half and (left or m & 1 == 1) { m = m + 1 }
+  let x = real(m) * number_pow(2.0, real(low + 1))
+  if a.negative { -x } else { x }
+}
+
+# ---- as texts --------------------------------------------------------------------------------------------------------
+# What a text says, of digits alone in a base, or none.
+fn big_of_digits(t: Bytes, from: Int, base: Int): BigInt? {
+  if from >= t.length { return none; }
+  let d = array [Int; (t.length - from) / 4 + 2]
+  let n = 0
+  for i in from .. t.length {
+    let v = digit_value(t[i])
+    if v < 0 or v >= base { return none; }
+    let carry = v
+    for j in 0 .. n { let x = d[j] * base + carry; d[j] = x & 268435455; carry = x >> 28 }
+    if carry > 0 {
+      if n == d.room { d = grown(d, n * 2 + 2) }
+      d[n] = carry
+      n = n + 1
+    }
+  }
+  big_made(false, d, n)
+}
+fn digit_value(c: Int): Int {
+  if c >= 48 and c <= 57 { return c - 48; }
+  if c >= 97 and c <= 122 { return c - 87; }
+  if c >= 65 and c <= 90 { return c - 55; }
+  -1
+}
+# As a text that a program has says it: with space around it, a sign or a base; "" is 0.
+fn big_said(whole_text: Bytes): BigInt? {
+  let from = trimmed_from(whole_text)
+  let t = cut(whole_text, from, trimmed_to(whole_text, from))
+  if t.length == 0 { return big_of_whole(0); }
+  if t.length > 2 and t[0] == 48 {
+    let base = base_said(t[1])
+    if base > 0 { return big_of_digits(t, 2, base); }
+  }
+  if t[0] == 45 or t[0] == 43 {
+    let a = big_of_digits(t, 1, 10)
+    if a is BigInt { return if t[0] == 45 { big_negative(a) } else { a }; }
+    return none;
+  }
+  big_of_digits(t, 0, 10)
+}
+fn base_said(c: Int): Int {
+  if c == 120 or c == 88 { return 16; }
+  if c == 111 or c == 79 { return 8; }
+  if c == 98 or c == 66 { return 2; }
+  0
+}
+# As it is written in a program, where digits may be parted by `_`.
+fn bigint_written(t: Bytes): BigInt {
+  let out = new_text()
+  for i in 0 .. t.length { if t[i] != 95 { write_byte(out, t[i]) } }
+  let a = big_said(written_bytes(out))
+  if a is BigInt { return a; }
+  big_of_whole(0)
+}
+fn big_text(a: BigInt, base: Int): Bytes {
+  if a.count == 0 { return "0"; }
+  # As many digits at once as one of ours holds.
+  let many = 1
+  let by = base
+  while by * base < 268435456 { by = by * base; many = many + 1 }
+  let d = array [Int; a.count]
+  for i in 0 .. a.count { d[i] = a.digits[i] }
+  let n = a.count
+  let back = array [Int; bit_count(a) + 32]
+  let count = 0
+  while n > 0 {
+    let rest = 0
+    for i in 0 .. n { let at = n - 1 - i; let x = (rest << 28) + d[at]; d[at] = x / by; rest = x % by }
+    while n > 0 and d[n - 1] == 0 { n = n - 1 }
+    for i in 0 .. many { back[count] = rest % base; rest = rest / base; count = count + 1 }
+  }
+  while count > 1 and back[count - 1] == 0 { count = count - 1 }
+  let out = new_text()
+  if a.negative { write_byte(out, 45) }
+  for i in 0 .. count { let v = back[count - 1 - i]; write_byte(out, if v < 10 { 48 + v } else { 87 + v }) }
+  written_bytes(out)
+}
+
+# ---- arithmetic -----------------------------------------------------------------------------------------------------------
+fn big_negative(a: BigInt): BigInt = new BigInt { negative: not a.negative and a.count > 0, digits: a.digits, count: a.count }
+# By size alone: -1, 0 or 1.
+fn big_against(a: BigInt, b: BigInt): Int {
+  if a.count != b.count { return if a.count < b.count { -1 } else { 1 }; }
+  let i = a.count - 1
+  while i >= 0 {
+    if a.digits[i] != b.digits[i] { return if a.digits[i] < b.digits[i] { -1 } else { 1 }; }
+    i = i - 1
+  }
+  0
+}
+fn big_compare(a: BigInt, b: BigInt): Int {
+  if a.negative != b.negative { return if a.negative { -1 } else { 1 }; }
+  let c = big_against(a, b)
+  if a.negative { -c } else { c }
+}
+fn big_digit(a: BigInt, i: Int): Int = if i < a.count { a.digits[i] } else { 0 }
+fn big_add(a: BigInt, b: BigInt): BigInt {
+  if a.negative == b.negative {
+    let n = (if a.count > b.count { a.count } else { b.count }) + 1
+    let d = array [Int; n]
+    let carry = 0
+    for i in 0 .. n { let x = big_digit(a, i) + big_digit(b, i) + carry; d[i] = x & 268435455; carry = x >> 28 }
+    return big_made(a.negative, d, n);
+  }
+  let c = big_against(a, b)
+  if c == 0 { return big_of_whole(0); }
+  let more = if c > 0 { a } else { b }
+  let less = if c > 0 { b } else { a }
+  let d = array [Int; more.count]
+  let taken = 0
+  for i in 0 .. more.count { let x = more.digits[i] - big_digit(less, i) - taken; d[i] = x & 268435455; taken = if x < 0 { 1 } else { 0 } }
+  big_made(more.negative, d, more.count)
+}
+fn big_multiply(a: BigInt, b: BigInt): BigInt {
+  let n = a.count + b.count
+  if n > 38347922 { error "RangeError: Maximum BigInt size exceeded" }
+  let d = array [Int; n + 1]
+  for i in 0 .. a.count {
+    let carry = 0
+    let x = a.digits[i]
+    for j in 0 .. b.count { let y = x * b.digits[j] + d[i + j] + carry; d[i + j] = y & 268435455; carry = y >> 28 }
+    d[i + b.count] = carry
+  }
+  big_made(a.negative != b.negative, d, n)
+}
+# Knuth's algorithm D. What is left has the sign of `a`; `rest` says which of the two is wanted.
+fn big_divided(a: BigInt, b: BigInt, rest: Truth): BigInt {
+  if b.count == 0 { error "RangeError: Division by zero" }
+  if big_against(a, b) < 0 { return if rest { a } else { big_of_whole(0) }; }
+  if b.count == 1 {
+    let by = b.digits[0]
+    let d = array [Int; a.count]
+    let left = 0
+    for i in 0 .. a.count { let at = a.count - 1 - i; let x = (left << 28) + a.digits[at]; d[at] = x / by; left = x % by }
+    if rest { let r = array [Int; 1]; r[0] = left; return big_made(a.negative, r, 1); }
+    return big_made(a.negative != b.negative, d, a.count);
+  }
+  let shift = b.count * 28 - bit_count(b)
+  let u = array [Int; a.count + 1]
+  let v = array [Int; b.count]
+  shift_into(u, a, shift)
+  shift_into(v, b, shift)
+  let n = b.count
+  let q = array [Int; a.count - n + 1]
+  let j = a.count - n
+  while j >= 0 {
+    let x = (u[j + n] << 28) + u[j + n - 1]
+    let guess = x / v[n - 1]
+    let left = x % v[n - 1]
+    while left < 268435456 and (guess >= 268435456 or guess * v[n - 2] > (left << 28) + u[j + n - 2]) { guess = guess - 1; left = left + v[n - 1] }
+    let taken = 0
+    for i in 0 .. n { let y = u[i + j] - guess * v[i] - taken; u[i + j] = y & 268435455; taken = -(y >> 28) }
+    let y = u[j + n] - taken
+    u[j + n] = y & 268435455
+    if y < 0 {
+      guess = guess - 1
+      let carry = 0
+      for i in 0 .. n { let z = u[i + j] + v[i] + carry; u[i + j] = z & 268435455; carry = z >> 28 }
+      u[j + n] = (u[j + n] + carry) & 268435455
+    }
+    q[j] = guess
+    j = j - 1
+  }
+  if not rest { return big_made(a.negative != b.negative, q, a.count - n + 1); }
+  let r = array [Int; n]
+  for i in 0 .. n { r[i] = (u[i] >> shift) + ((if i + 1 < n { u[i + 1] << (28 - shift) } else { 0 }) & 268435455) }
+  big_made(a.negative, r, n)
+}
+# The digits of `a`, `shift` bits (fewer than 28) further up.
+fn shift_into(to: [Int], a: BigInt, shift: Int) {
+  let carry = 0
+  for i in 0 .. a.count { let x = (a.digits[i] << shift) + carry; to[i] = x & 268435455; carry = x >> 28 }
+  if a.count < to.room { to[a.count] = carry }
+}
+fn big_power(a: BigInt, b: BigInt): BigInt {
+  if b.negative { error "RangeError: Exponent must be positive" }
+  if a.count == 0 or (a.count == 1 and a.digits[0] == 1) {
+    if b.count == 0 { return big_of_whole(1); }
+    return if a.negative and b.digits[0] & 1 == 0 { big_negative(a) } else { a };
+  }
+  if b.count > 1 { error "RangeError: Maximum BigInt size exceeded" }
+  let n = if b.count == 0 { 0 } else { b.digits[0] }
+  let out = big_of_whole(1)
+  let by = a
+  while n > 0 { if n & 1 == 1 { out = big_multiply(out, by) } n = n >> 1; if n > 0 { by = big_multiply(by, by) } }
+  out
+}
+fn big_left(a: BigInt, by: Int): BigInt {
+  if a.count == 0 { return a; }
+  if by > 1073741824 { error "RangeError: Maximum BigInt size exceeded" }
+  let far = by / 28
+  let d = array [Int; a.count + far + 1]
+  let carry = 0
+  for i in 0 .. a.count { let x = (a.digits[i] << (by % 28)) + carry; d[i + far] = x & 268435455; carry = x >> 28 }
+  d[a.count + far] = carry
+  big_made(a.negative, d, a.count + far + 1)
+}
+# Without a care for its sign: towards 0.
+fn big_right_plain(a: BigInt, by: Int): BigInt {
+  let far = by / 28
+  if far >= a.count { return big_of_whole(0); }
+  let n = a.count - far
+  let d = array [Int; n + 1]
+  let s = by % 28
+  for i in 0 .. n { d[i] = ((big_digit(a, i + far) >> s) + (big_digit(a, i + far + 1) << (28 - s))) & 268435455 }
+  big_made(a.negative, d, n)
+}
+fn big_right(a: BigInt, by: Int): BigInt {
+  if not a.negative { return big_right_plain(a, by); }
+  # Down, where anything is lost.
+  let one = big_of_whole(1)
+  let up = big_right_plain(big_add(a, one), by)
+  big_add(up, big_of_whole(-1))
+}
+fn big_shift(a: BigInt, b: BigInt, left: Truth): BigInt {
+  let far = b.count > 2
+  let by = if far { 1073741825 } else { big_digit(b, 0) + (big_digit(b, 1) << 28) }
+  if left != b.negative { return big_left(a, by); }
+  if far or by > bit_count(a) + 1 { return big_of_whole(if a.negative { -1 } else { 0 }); }
+  big_right(a, by)
+}
+# The digits as two's complement has them, `n` of them; and back.
+fn big_twos(a: BigInt, n: Int): [Int] {
+  let d = array [Int; n]
+  let carry = 1
+  for i in 0 .. n {
+    if a.negative { let x = (big_digit(a, i) ^ 268435455) + carry; d[i] = x & 268435455; carry = x >> 28 } else { d[i] = big_digit(a, i) }
+  }
+  d
+}
+fn big_of_twos(d: [Int], n: Int): BigInt {
+  if d[n - 1] & 134217728 == 0 { return big_made(false, d, n); }
+  let out = array [Int; n]
+  let carry = 1
+  for i in 0 .. n { let x = (d[i] ^ 268435455) + carry; out[i] = x & 268435455; carry = x >> 28 }
+  big_made(true, out, n)
+}
+# `how`: 8 and, 9 or, 10 exclusive or.
+fn big_bits(how: Int, a: BigInt, b: BigInt): BigInt {
+  let n = (if a.count > b.count { a.count } else { b.count }) + 1
+  let x = big_twos(a, n)
+  let y = big_twos(b, n)
+  let d = array [Int; n]
+  for i in 0 .. n { d[i] = if how == 8 { x[i] & y[i] } else { if how == 9 { (x[i] ^ y[i]) ^ (x[i] & y[i]) } else { x[i] ^ y[i] } } }
+  big_of_twos(d, n)
+}
+
+# ---- what the operators do where not both are numbers ------------------------------------------------------------------------
+# A number, or a BigInt.
+fn numeric_of(v: Value): Value {
+  if v is Number or v is BigInt { return v; }
+  let p = primitive_of(v, name "number")
+  if p is BigInt { return p; }
+  number_of(p)
+}
+# `how`: 1 -, 2 *, 3 /, 4 %, 5 **, 6 <<, 7 >>, 8 &, 9 |, 10 ^, 11 >>>, 12 +.
+fn arithmetic(how: Int, a: Value, b: Value): Value {
+  let x = numeric_of(a)
+  let y = numeric_of(b)
+  if x is Number and y is Number {
+    if how == 1 { return x - y; }
+    if how == 2 { return x * y; }
+    if how == 3 { return x / y; }
+    if how == 4 { return number_fmod(x, y); }
+    if how == 5 { return power(x, y); }
+    if how == 6 { return real(wrapped(int32(x) << (int32(y) & 31))); }
+    if how == 7 { return real(int32(x) >> (int32(y) & 31)); }
+    if how == 8 { return real(int32(x) & int32(y)); }
+    if how == 9 { return real((int32(x) ^ int32(y)) ^ (int32(x) & int32(y))); }
+    if how == 10 { return real(int32(x) ^ int32(y)); }
+    if how == 11 { return real(uint32(x) >> (int32(y) & 31)); }
+    return x + y;
+  }
+  if x is BigInt and y is BigInt {
+    if how == 1 { return big_add(x, big_negative(y)); }
+    if how == 2 { return big_multiply(x, y); }
+    if how == 3 { return big_divided(x, y, false); }
+    if how == 4 { return big_divided(x, y, true); }
+    if how == 5 { return big_power(x, y); }
+    if how == 6 { return big_shift(x, y, true); }
+    if how == 7 { return big_shift(x, y, false); }
+    if how == 12 { return big_add(x, y); }
+    if how == 11 { error "TypeError: BigInts have no unsigned right shift, use >> instead" }
+    return big_bits(how, x, y);
+  }
+  error "TypeError: Cannot mix BigInt and other types, use explicit conversions"
+}
+fn negated(v: Value): Value { let x = numeric_of(v); if x is BigInt { big_negative(x) } else { -number_of(x) } }
+fn bits_not(v: Value): Value { let x = numeric_of(v); if x is BigInt { big_add(big_negative(x), big_of_whole(-1)) } else { real(-1 - int32(number_of(x))) } }
+fn stepped(v: Value, by: Int): Value { let x = numeric_of(v); if x is BigInt { big_add(x, big_of_whole(by)) } else { number_of(x) + real(by) } }
+# Of two that are no texts both: -1, 0 or 1, or 2 where neither is before the other.
+fn compared(a: Value, b: Value): Int {
+  let x = if a is BigInt and is_string(b) { a } else { if is_string(a) and b is BigInt { big_or_nothing(a) } else { numeric_of(a) } }
+  let y = if b is BigInt and is_string(a) { b } else { if is_string(b) and a is BigInt { big_or_nothing(b) } else { numeric_of(b) } }
+  if x is Undefined or y is Undefined { return 2; }
+  if x is BigInt { return if y is BigInt { big_compare(x, y) } else { big_and_number(x, number_of(y)) }; }
+  let m = number_of(x)
+  if y is BigInt { let c = big_and_number(y, m); return if c == 2 { 2 } else { -c }; }
+  let n = number_of(y)
+  if m < n { return -1; }
+  if m > n { return 1; }
+  if m == n { 0 } else { 2 }
+}
+fn big_or_nothing(v: Value): Value { let a = big_said(bytes_of(v)); if a is BigInt { a } else { Undefined } }
+fn big_and_number(a: BigInt, x: Float): Int {
+  if x != x { return 2; }
+  if infinite(x) { return if x > 0.0 { -1 } else { 1 }; }
+  let down = number_floor(x)
+  let c = big_compare(a, big_of_number(down))
+  if c == 0 and x > down { -1 } else { c }
+}
+
+# ---- the library --------------------------------------------------------------------------------------------------------------
+fn big_from(v: Value): BigInt {
+  let p = primitive_of(v, name "number")
+  if p is BigInt { return p; }
+  if p is True { return big_of_whole(1); }
+  if p is False { return big_of_whole(0); }
+  if is_string(p) {
+    let a = big_said(bytes_of(p))
+    if a is BigInt { return a; }
+    error "SyntaxError: Cannot convert {bytes_of(p)} to a BigInt"
+  }
+  error "TypeError: Cannot convert {quietly(p)} to a BigInt"
+}
+native BigInt(this, v) {
+  let p = primitive_of(v, name "number")
+  if p is Number {
+    if not is_whole(p) { error "RangeError: The number {number_bytes(p)} cannot be converted to a BigInt because it is not an integer" }
+    return big_of_number(p);
+  }
+  big_from(p)
+}
+fn big_this(v: Value, n: Bytes): BigInt {
+  if v is BigInt { return v; }
+  if v is Boxed { let x = v.value; if x is BigInt { return x; } }
+  error "TypeError: BigInt.prototype.{n} requires that 'this' be a BigInt"
+}
+native BigInt.prototype.toString(this, base) {
+  let a = big_this(this, "toString")
+  let b = if base is Undefined { 10.0 } else { whole_of(base) }
+  if b < 2.0 or b > 36.0 { error "RangeError: toString() radix must be between 2 and 36" }
+  string_of(big_text(a, whole(b)))
+}
+native BigInt.prototype.valueOf(this) = big_this(this, "valueOf")
+native BigInt.prototype.toLocaleString(this, locales, options) {
+  only_here(locales, options, "")
+  let t = big_text(big_this(this, "toLocaleString"), 10)
+  let out = new_text()
+  let from = if t[0] == 45 { 1 } else { 0 }
+  for i in 0 .. t.length { if i > from and (t.length - i) % 3 == 0 { write_byte(out, 44) } write_byte(out, t[i]) }
+  written(out)
+}
+fn bits_said(v: Value): Int {
+  let x = whole_of(v)
+  if x < 0.0 or x > 9007199254740991.0 { error "RangeError: Invalid value: not (convertible to) a safe integer" }
+  whole(x)
+}
+# The last `bits` of it, of two's complement.
+fn big_cut(a: BigInt, bits: Int): BigInt {
+  if not a.negative and bit_count(a) <= bits { return a; }
+  if bits > 1073741824 { error "RangeError: Maximum BigInt size exceeded" }
+  let n = bits / 28 + 1
+  let d = big_twos(a, n)
+  d[n - 1] = d[n - 1] & ((1 << (bits % 28)) - 1)
+  big_made(false, d, n)
+}
+native BigInt.asUintN(this, bits, v) { let n = bits_said(bits); let a = big_from(v); big_cut(a, n) }
+native BigInt.asIntN(this, bits, v) {
+  let n = bits_said(bits)
+  let a = big_from(v)
+  if n == 0 { return big_of_whole(0); }
+  if bit_count(a) < n { return a; }
+  let low = big_cut(a, n)
+  if bit_count(low) < n { return low; }
+  big_add(low, big_negative(big_left(big_of_whole(1), n)))
+}

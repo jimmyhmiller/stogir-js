@@ -20,3 +20,11 @@ let s = 0; { let s = 1; { let s = 2; } s++; } console.log(s);
 console.log(((a, b) => a + b)(1, 2), (a => ({ a }))(4), (() => { return; })());
 var x1 = 1; var x1; console.log(x1);
 console.log([..."héllo"].length, "a,b".split(","), eval.name);
+// What a function is written as.
+{ function f1(a, b = 2) { return a + b; } // after
+  const g = (x) => x * 2, h = async  x  => { await x; }, o = { m(x) { return x; }, get p() { return 1; }, *g() {}, k: function () {} };
+  class C extends Object { constructor() { super(); } /* in */ m() {} } /* out */
+  const D = class { x = 1; };
+  for (const f of [f1, g, h, o.m, o.k, o.g, C, D, C.prototype.m, Object.getOwnPropertyDescriptor(o, 'p').get]) console.log(String(f));
+  console.log(String(Math.max), /native code/.test(Function.prototype.toString.call(f1)), String(new Function('a', 'return a')));
+}

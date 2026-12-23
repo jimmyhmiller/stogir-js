@@ -1,0 +1,1160 @@
+# Regular expressions. A pattern is made into a small program (`Pattern`), which is run on the bytes of a text and
+# goes back to where there was another way when it cannot go on. Everything is by whole characters, so half of a pair
+# is only ever matched with the other.
+#
+# `code`: instructions, each a number of what it does and what that is of (below). `sets`: the sets of characters.
+# `groups`: how many there are, the whole one with them; `slots`: how many places are written to as it runs: where
+# each group begins and ends, and then what loops count. `names`: of the groups, none where it has none.
+# `low` and `high`: the characters below 128 that a match may begin with, by bits. `wrong`: what is wrong with the
+# pattern, or "".
+object Pattern { source: String, flags: String, var code: [Int], var sets: [Set?], var groups: Int, var slots: Int, var names: [String?], var low: Int, var high: Int, var wrong: Bytes,
+                 global: Truth, folds: Truth, lines: Truth, all: Truth, sticky: Truth, unicode: Truth, indices: Truth }
+# The characters below 128 by bits; the others by where ranges of them begin and end.
+object Set { var low: Int, var high: Int, var ranges: [Int], var count: Int, var other: Truth }
+object RegExp is Object { var pattern: Pattern }
+
+# ---- the instructions ----------------------------------------------------------------------------------------------
+#  0 done                          9 a way first, and another
+#  1 this character                10 on at
+#  2 any but the end of a line     11 what is here in a slot
+#  3 any                           12 a number in a slot
+#  4 one of a set                  13 slots from, to: of nothing
+#  5 the start                     14 a loop: slot, least, most, whether as many as can be, where it goes on
+#  6 the end                       15 once more: the loop's slot, the slot of where it was, least, where the loop is
+#  7 at the edge of a word         16 as many as can be of one: least, most, whether so, and the one (1 to 4, and its character or set)
+#  8 not at one                    17 what a group matched again
+#                                  18 what is ahead or behind: whether it is to be so, and where it goes on; its end is 0
+# Where it goes on is said by how far from the instruction itself.
+# Backwards the ones that take a character are 32 more.
+object Codes { var of: [Int], var count: Int }
+object Reader { t: Bytes, var at: Int, out: Codes, to: Pattern, var group: Int, var slot: Int, var sets: Int, var back: Truth, groups: Int, named: Truth }
+kept no_end: Counter = new Counter { last: 1099511627776 }
+
+# ---- a pattern read --------------------------------------------------------------------------------------------------------
+fn pattern_made(source: String, flags: String): Pattern {
+  let f = flags.bytes
+  let p = new Pattern { source: source, flags: flags, code: array [Int; 0], sets: array [Set?; 4], groups: 1, slots: 2, names: array [String?; 0], low: 0, high: 0, wrong: "",
+    global: find_byte(f, 103, 0) >= 0, folds: find_byte(f, 105, 0) >= 0, lines: find_byte(f, 109, 0) >= 0, all: find_byte(f, 115, 0) >= 0, sticky: find_byte(f, 121, 0) >= 0, unicode: find_byte(f, 117, 0) >= 0, indices: find_byte(f, 100, 0) >= 0 }
+  for i in 0 .. f.length {
+    let c = f[i]
+    if find_byte("dgimsuvy", c, 0) < 0 or find_byte(f, c, i + 1) >= 0 { p.wrong = "Invalid flags supplied to RegExp constructor '{f}'"; return p; }
+    if c == 118 or c == 100 { p.wrong = "the flags d and v are not there yet"; return p; }
+  }
+  let t = source.bytes
+  let groups = 1
+  let named = false
+  let i = 0
+  let within = false
+  while i < t.length {
+    let c = t[i]
+    if c == 92 { i = i + 1 } else {
+      if within { if c == 93 { within = false } } else {
+        if c == 91 { within = true }
+        if c == 40 {
+          if matches_at(t, i, "(?<") and not matches_at(t, i, "(?<=") and not matches_at(t, i, "(?<!") { groups = groups + 1; named = true } else { if not matches_at(t, i, "(?") { groups = groups + 1 } }
+        }
+      }
+    }
+    i = i + 1
+  }
+  p.groups = groups
+  p.names = array [String?; groups]
+  let r = new Reader { t: t, at: 0, out: new Codes { of: array [Int; 32], count: 0 }, to: p, group: 1, slot: groups * 2, sets: 0, back: false, groups: groups, named: named }
+  read_ways(r)
+  if r.at < t.length { wrong_there(r, if t[r.at] == 41 { "Unmatched ')'" } else { "Unexpected character" }) }
+  emit(r.out, 0)
+  p.code = r.out.of
+  p.slots = r.slot
+  if p.wrong.length == 0 { begin_with(p, 0, 0) }
+  p
+}
+fn wrong_there(r: Reader, what: Bytes) {
+  if r.to.wrong.length == 0 { r.to.wrong = "Invalid regular expression: /{r.to.source.bytes}/{r.to.flags.bytes}: {what}" }
+  r.at = r.t.length
+}
+fn emit(c: Codes, x: Int) {
+  if c.count == c.of.room { c.of = grown(c.of, c.count * 2) }
+  c.of[c.count] = x
+  c.count = c.count + 1
+}
+# Room for `n` more before place `at`.
+fn emit_before(c: Codes, at: Int, n: Int) {
+  for i in 0 .. n { emit(c, 0) }
+  let i = c.count - 1
+  while i >= at + n { c.of[i] = c.of[i - n]; i = i - 1 }
+}
+# What is from `at` on comes before what is from `from` to there.
+fn emit_first(c: Codes, from: Int, at: Int) {
+  let n = c.count - at
+  if n == 0 or from == at { return; }
+  let t = array [Int; n]
+  for i in 0 .. n { t[i] = c.of[at + i] }
+  let i = at - 1
+  while i >= from { c.of[i + n] = c.of[i]; i = i - 1 }
+  for j in 0 .. n { c.of[from + j] = t[j] }
+}
+# The byte there, or -1.
+fn seen(r: Reader): Int { if r.at < r.t.length { r.t[r.at] } else { -1 } }
+fn seen_after(r: Reader, n: Int): Int { if r.at + n < r.t.length { r.t[r.at + n] } else { -1 } }
+fn read_ways(r: Reader) {
+  let c = r.out
+  let start = c.count
+  read_terms(r)
+  if seen(r) == 124 {
+    r.at = r.at + 1
+    emit_before(c, start, 3)
+    let j = c.count
+    emit(c, 10)
+    emit(c, 0)
+    c.of[start] = 9
+    c.of[start + 1] = 1
+    c.of[start + 2] = c.count - start
+    read_ways(r)
+    c.of[j + 1] = c.count - j
+  }
+}
+fn read_terms(r: Reader) {
+  let start = r.out.count
+  while r.at < r.t.length and seen(r) != 124 and seen(r) != 41 {
+    let from = r.out.count
+    read_term(r)
+    if r.back { emit_first(r.out, start, from) }
+  }
+}
+fn read_term(r: Reader) {
+  let c = r.out
+  let from = c.count
+  let group = r.group
+  let b = seen(r)
+  if b == 94 { r.at = r.at + 1; emit(c, 5); return; }
+  if b == 36 { r.at = r.at + 1; emit(c, 6); return; }
+  if b == 92 and seen_after(r, 1) == 98 { r.at = r.at + 2; emit(c, 7); return; }
+  if b == 92 and seen_after(r, 1) == 66 { r.at = r.at + 2; emit(c, 8); return; }
+  if b == 42 or b == 43 or b == 63 { wrong_there(r, "Nothing to repeat"); return; }
+  let behind = matches_at(r.t, r.at, "(?<=") or matches_at(r.t, r.at, "(?<!")
+  read_atom(r)
+  if not behind { read_times(r, from, group) }
+}
+fn one_more(r: Reader, kind: Int) { emit(r.out, if r.back { kind + 32 } else { kind }) }
+fn read_atom(r: Reader) {
+  let c = r.out
+  let b = seen(r)
+  if b == 46 { r.at = r.at + 1; one_more(r, if r.to.all { 3 } else { 2 }); return; }
+  if b == 40 { read_group(r); return; }
+  if b == 91 { read_set(r); return; }
+  if b == 92 { read_escape(r); return; }
+  if r.to.unicode and (b == 123 or b == 125 or b == 93) { wrong_there(r, "Lone quantifier brackets"); return; }
+  if b == 123 { if times_there(r) > 0 { wrong_there(r, "Nothing to repeat"); return; } }
+  let x = point_at(r.t, r.at)
+  r.at = r.at + width_at(r.t, r.at)
+  read_char(r, x)
+}
+fn read_char(r: Reader, x: Int) { one_more(r, 1); emit(r.out, if r.to.folds { folded(x) } else { x }) }
+fn read_group(r: Reader) {
+  let c = r.out
+  let ahead = matches_at(r.t, r.at, "(?=") or matches_at(r.t, r.at, "(?!")
+  let behind = matches_at(r.t, r.at, "(?<=") or matches_at(r.t, r.at, "(?<!")
+  if ahead or behind {
+    r.at = r.at + (if behind { 3 } else { 2 })
+    let want = if seen(r) == 61 { 1 } else { 0 }
+    r.at = r.at + 1
+    let from = c.count
+    let was = r.back
+    emit(c, 18)
+    emit(c, want)
+    emit(c, 0)
+    r.back = behind
+    read_ways(r)
+    r.back = was
+    emit(c, 0)
+    c.of[from + 2] = c.count - from
+  } else {
+    if matches_at(r.t, r.at, "(?:") { r.at = r.at + 3; read_ways(r) } else {
+      let n = r.group
+      let called: String? = none
+      if matches_at(r.t, r.at, "(?<") {
+        r.at = r.at + 3
+        called = read_name(r)
+        if called is none { return; }
+        for i in 1 .. n { let k = r.to.names[i]; if k is String { if k.bytes == called.bytes { wrong_there(r, "Duplicate capture group name"); return; } } }
+      } else {
+        if seen_after(r, 1) == 63 { wrong_there(r, "Invalid group"); return; }
+        r.at = r.at + 1
+      }
+      r.group = n + 1
+      r.to.names[n] = called
+      emit(c, 11)
+      emit(c, if r.back { n * 2 + 1 } else { n * 2 })
+      read_ways(r)
+      emit(c, 11)
+      emit(c, if r.back { n * 2 } else { n * 2 + 1 })
+    }
+  }
+  if seen(r) == 41 { r.at = r.at + 1 } else { wrong_there(r, "Unterminated group") }
+}
+fn read_name(r: Reader): String? {
+  let end = find_byte(r.t, 62, r.at)
+  if end <= r.at { wrong_there(r, "Invalid capture group name"); return none; }
+  let n = cut(r.t, r.at, end)
+  if digit_of(n[0]) <= 9 { wrong_there(r, "Invalid capture group name"); return none; }
+  for i in 0 .. n.length { if n[i] < 128 and digit_of(n[i]) > 35 and n[i] != 95 and n[i] != 36 { wrong_there(r, "Invalid capture group name"); return none; } }
+  r.at = end + 1
+  string_of(n)
+}
+fn read_escape(r: Reader) {
+  let b = seen_after(r, 1)
+  if b < 0 { wrong_there(r, "\\ at end of pattern"); return; }
+  if set_escape(b) {
+    r.at = r.at + 2
+    let s = new_set()
+    add_escape(s, b)
+    set_done(r, s)
+    return;
+  }
+  if (b == 112 or b == 80) and r.to.unicode {
+    let s = new_set()
+    r.at = r.at + 2
+    add_property(r, s, b == 80, "")
+    set_done(r, s)
+    return;
+  }
+  if b == 107 and (r.named or r.to.unicode) {
+    if seen_after(r, 2) != 60 { wrong_there(r, "Invalid named reference"); return; }
+    r.at = r.at + 3
+    let n = read_name(r)
+    if n is String {
+      # It may be of a group that comes later: found by going through them all once more.
+      let g = named_group(r.t, n.bytes)
+      if g < 0 { wrong_there(r, "Invalid named capture referenced"); return; }
+      one_more(r, 17)
+      emit(r.out, g)
+    }
+    return;
+  }
+  if b >= 49 and b <= 57 {
+    let i = r.at + 1
+    let n = 0
+    while digit_there(r.t, i) and n < 100000 { n = n * 10 + r.t[i] - 48; i = i + 1 }
+    if n < r.groups { r.at = i; one_more(r, 17); emit(r.out, n); return; }
+    if r.to.unicode { wrong_there(r, "Invalid escape"); return; }
+  }
+  r.at = r.at + 1
+  read_char(r, escaped_char(r, false))
+}
+fn named_group(t: Bytes, n: Bytes): Int {
+  let i = 0
+  let at = 0
+  let within = false
+  while i < t.length {
+    let c = t[i]
+    if c == 92 { i = i + 1 } else {
+      if within { if c == 93 { within = false } } else {
+        if c == 91 { within = true }
+        if c == 40 {
+          let named = matches_at(t, i, "(?<") and not matches_at(t, i, "(?<=") and not matches_at(t, i, "(?<!")
+          if named or not matches_at(t, i, "(?") { at = at + 1 }
+          if named { if matches_at(t, i + 3, n) and byte_or(t, i + 3 + n.length) == 62 { return at; } }
+        }
+      }
+    }
+    i = i + 1
+  }
+  -1
+}
+# d, D, s, S, w, W
+fn set_escape(b: Int): Truth = b == 100 or b == 68 or b == 115 or b == 83 or b == 119 or b == 87
+# The character that is said after a `\`, which is passed.
+fn escaped_char(r: Reader, within: Truth): Int {
+  let b = seen(r)
+  if b < 0 { wrong_there(r, "\\ at end of pattern"); return 0; }
+  let start = r.at
+  r.at = r.at + 1
+  if b == 116 { return 9; }
+  if b == 110 { return 10; }
+  if b == 118 { return 11; }
+  if b == 102 { return 12; }
+  if b == 114 { return 13; }
+  if b == 98 and within { return 8; }
+  if b == 99 {
+    let c = seen(r)
+    if c >= 0 and ((c >= 65 and c <= 90) or (c >= 97 and c <= 122)) { r.at = r.at + 1; return c & 31; }
+    if r.to.unicode { wrong_there(r, "Invalid unicode escape"); return 0; }
+    r.at = r.at - 1
+    return 92;
+  }
+  if b == 48 and not digit_there(r.t, r.at) { return 0; }
+  if b >= 48 and b <= 55 {
+    if r.to.unicode { wrong_there(r, "Invalid escape"); return 0; }
+    let n = b - 48
+    while digit_there(r.t, r.at) and seen(r) < 56 and n * 8 + seen(r) - 48 < 256 { n = n * 8 + seen(r) - 48; r.at = r.at + 1 }
+    return n;
+  }
+  if b == 120 {
+    let n = hexadecimal_at(r.t, r.at, 2)
+    if n >= 0 { r.at = r.at + 2; return n; }
+    if r.to.unicode { wrong_there(r, "Invalid escape") }
+    return 120;
+  }
+  if b == 117 {
+    if seen(r) == 123 and r.to.unicode {
+      let end = find_byte(r.t, 125, r.at)
+      let n = if end < 0 { -1 } else { hexadecimal_at(r.t, r.at + 1, end - r.at - 1) }
+      if n < 0 or n > 1114111 { wrong_there(r, "Invalid Unicode escape"); return 0; }
+      r.at = end + 1
+      return n;
+    }
+    let n = hexadecimal_at(r.t, r.at, 4)
+    if n >= 0 {
+      r.at = r.at + 4
+      if n >= 55296 and n < 56320 and matches_at(r.t, r.at, "\\u") {
+        let low = hexadecimal_at(r.t, r.at + 2, 4)
+        if low >= 56320 and low < 57344 { r.at = r.at + 6; return 65536 + ((n - 55296) << 10) + (low - 56320); }
+      }
+      return n;
+    }
+    if r.to.unicode { wrong_there(r, "Invalid Unicode escape") }
+    return 117;
+  }
+  if r.to.unicode and find_byte("^$\\.*+?()[]\{\}|/", b, 0) < 0 and not (within and b == 45) { wrong_there(r, "Invalid escape"); return 0; }
+  r.at = start + width_at(r.t, start)
+  point_at(r.t, start)
+}
+# The number `n` digits say there, or -1.
+fn hexadecimal_at(t: Bytes, at: Int, n: Int): Int {
+  if at + n > t.length or n < 1 or n > 8 { return -1; }
+  let x = 0
+  for i in at .. at + n { if digit_of(t[i]) > 15 { return -1; } x = x * 16 + digit_of(t[i]) }
+  x
+}
+
+# ---- sets ----------------------------------------------------------------------------------------------------------------------
+fn new_set(): Set = new Set { low: 0, high: 0, ranges: array [Int; 0], count: 0, other: false }
+fn set_done(r: Reader, s: Set) {
+  if s.count > 16 { in_order(s) }
+  if r.sets == r.to.sets.room { r.to.sets = grown(r.to.sets, r.sets * 2) }
+  r.to.sets[r.sets] = s
+  one_more(r, 4)
+  emit(r.out, r.sets)
+  r.sets = r.sets + 1
+}
+fn add_range(s: Set, from: Int, to: Int) {
+  let c = from
+  while c <= to and c < 128 {
+    if c < 64 { s.low = with_bit(s.low, c) } else { s.high = with_bit(s.high, c - 64) }
+    c = c + 1
+  }
+  if c > to { return; }
+  if s.count + 2 > s.ranges.room { s.ranges = grown(s.ranges, s.count * 2 + 8) }
+  s.ranges[s.count] = c
+  s.ranges[s.count + 1] = to
+  s.count = s.count + 2
+}
+# Its ranges one after another, none of them in or right after another, so that one is found by halves.
+fn in_order(s: Set) {
+  let a = s.ranges
+  let sorted = true
+  let i = 2
+  while i < s.count { if a[i] <= a[i - 1] { sorted = false } i = i + 2 }
+  if sorted { return; }
+  let b = array [Int; s.count]
+  let wide = 2
+  while wide < s.count {
+    let from = 0
+    while from < s.count {
+      let middle = if from + wide < s.count { from + wide } else { s.count }
+      let end = if middle + wide < s.count { middle + wide } else { s.count }
+      let x = from
+      let y = middle
+      let to = from
+      while to < end {
+        if y >= end or (x < middle and a[x] <= a[y]) { b[to] = a[x]; b[to + 1] = a[x + 1]; x = x + 2 } else { b[to] = a[y]; b[to + 1] = a[y + 1]; y = y + 2 }
+        to = to + 2
+      }
+      from = end
+    }
+    let other = a
+    a = b
+    b = other
+    wide = wide * 2
+  }
+  let n = 2
+  let k = 2
+  while k < s.count {
+    if a[k] <= a[n - 1] + 1 { if a[k + 1] > a[n - 1] { a[n - 1] = a[k + 1] } } else { a[n] = a[k]; a[n + 1] = a[k + 1]; n = n + 2 }
+    k = k + 2
+  }
+  s.ranges = a
+  s.count = n
+}
+
+# ---- what Unicode says of a character: `\p{…}` ------------------------------------------------------------------------------------
+# tools/unicode.mjs says how this is written.
+kept unicode: String = string_of(file "unicode.txt")
+object Place { var at: Int }
+fn number_at(b: Bytes, p: Place): Int {
+  let x = 0
+  let shift = 0
+  while b[p.at] >= 80 { x = x + ((b[p.at] - 80) << shift); shift = shift + 5; p.at = p.at + 1 }
+  p.at = p.at + 1
+  x + ((b[p.at - 1] - 48) << shift)
+}
+# Where the characters of the property are whose name is written `K:Name;`, and in `p` where they end; -1 where there is none.
+fn property_at(called: Bytes, p: Place): Int {
+  let b = unicode.bytes
+  p.at = 0
+  while p.at < b.length {
+    let names = number_at(b, p)
+    let long = number_at(b, p)
+    let from = p.at
+    let i = from
+    while i < from + names {
+      if matches_at(b, i, called) { p.at = from + names + long; return from + names; }
+      while b[i] != 59 { i = i + 1 }
+      i = i + 1
+    }
+    p.at = from + names + long
+  }
+  -1
+}
+fn add_property(r: Reader, s: Set, other: Truth, place: Bytes) {
+  let from = r.at + 1
+  let end = if seen(r) == 123 { find_byte(r.t, 125, from) } else { -1 }
+  if end < 0 { wrong_there(r, "Invalid property name{place}"); return; }
+  let said = cut(r.t, from, end)
+  r.at = end + 1
+  let equals = find_byte(said, 61, 0)
+  let p = new Place { at: 0 }
+  let there = -1
+  if equals >= 0 {
+    let of = cut(said, 0, equals)
+    let what = cut(said, equals + 1, said.length)
+    if of == "gc" or of == "General_Category" { there = property_at("g:{what};", p) }
+    if of == "sc" or of == "Script" { there = property_at("s:{what};", p) }
+    if of == "scx" or of == "Script_Extensions" { there = property_at("x:{what};", p) }
+  } else {
+    there = property_at("g:{said};", p)
+    if there < 0 { there = property_at("b:{said};", p) }
+  }
+  if there < 0 { wrong_there(r, "Invalid property name{place}"); return; }
+  let last = p.at
+  p.at = there
+  let c = 0
+  let was = 0
+  let is_in = false
+  while p.at < last {
+    c = c + number_at(unicode.bytes, p)
+    if is_in != other and c > was { add_range(s, was, c - 1) }
+    was = c
+    is_in = not is_in
+  }
+  if is_in != other and was < 1114112 { add_range(s, was, 1114111) }
+}
+fn with_bit(x: Int, i: Int): Int { if (x >> i) & 1 == 0 { x ^ (1 << i) } else { x } }
+fn add_escape(s: Set, b: Int) {
+  if b == 100 { add_range(s, 48, 57) }
+  if b == 68 { add_range(s, 0, 47); add_range(s, 58, 1114111) }
+  if b == 119 { add_range(s, 48, 57); add_range(s, 65, 90); add_range(s, 95, 95); add_range(s, 97, 122) }
+  if b == 87 { add_range(s, 0, 47); add_range(s, 58, 64); add_range(s, 91, 94); add_range(s, 96, 96); add_range(s, 123, 1114111) }
+  if b == 115 { add_range(s, 9, 13); add_range(s, 32, 32); add_range(s, 160, 160); add_range(s, 5760, 5760); add_range(s, 8192, 8202); add_range(s, 8232, 8233); add_range(s, 8239, 8239); add_range(s, 8287, 8287); add_range(s, 12288, 12288); add_range(s, 65279, 65279) }
+  if b == 83 { add_range(s, 0, 8); add_range(s, 14, 31); add_range(s, 33, 159); add_range(s, 161, 5759); add_range(s, 5761, 8191); add_range(s, 8203, 8231); add_range(s, 8234, 8238); add_range(s, 8240, 8286); add_range(s, 8288, 12287); add_range(s, 12289, 65278); add_range(s, 65280, 1114111) }
+}
+fn read_set(r: Reader) {
+  let s = new_set()
+  r.at = r.at + 1
+  if seen(r) == 94 { s.other = true; r.at = r.at + 1 }
+  while seen(r) != 93 {
+    if seen(r) < 0 { wrong_there(r, "Unterminated character class"); return; }
+    let first = read_item(r, s)
+    if seen(r) == 45 and seen_after(r, 1) != 93 and seen_after(r, 1) >= 0 {
+      r.at = r.at + 1
+      let last = read_item(r, s)
+      if first < 0 or last < 0 {
+        if r.to.unicode { wrong_there(r, "Invalid character class"); return; }
+        add_range(s, 45, 45)
+        if first >= 0 { add_range(s, first, first) }
+        if last >= 0 { add_range(s, last, last) }
+      } else {
+        if first > last { wrong_there(r, "Range out of order in character class"); return; }
+        add_range(s, first, last)
+      }
+    } else { if first >= 0 { add_range(s, first, first) } }
+  }
+  r.at = r.at + 1
+  set_done(r, s)
+}
+# A character of a set, or -1 where it is a set itself, which is added.
+fn read_item(r: Reader, s: Set): Int {
+  if seen(r) == 92 {
+    let b = seen_after(r, 1)
+    if set_escape(b) { r.at = r.at + 2; add_escape(s, b); return -1; }
+    if (b == 112 or b == 80) and r.to.unicode { r.at = r.at + 2; add_property(r, s, b == 80, " in character class"); return -1; }
+    r.at = r.at + 1
+    return escaped_char(r, true);
+  }
+  if seen(r) < 0 { return -1; }
+  let x = point_at(r.t, r.at)
+  r.at = r.at + width_at(r.t, r.at)
+  x
+}
+fn in_set(s: Set, c: Int): Truth {
+  if c < 64 { return ((s.low >> c) & 1 == 1) != s.other; }
+  if c < 128 { return ((s.high >> (c - 64)) & 1 == 1) != s.other; }
+  let i = 0
+  if s.count > 16 {
+    # The last that begins at `c` or before.
+    let end = s.count >> 1
+    while end - i > 1 { let half = (i + end) >> 1; if s.ranges[half * 2] <= c { i = half } else { end = half } }
+    return (c >= s.ranges[i * 2] and c <= s.ranges[i * 2 + 1]) != s.other;
+  }
+  while i < s.count { if c >= s.ranges[i] and c <= s.ranges[i + 1] { return not s.other; } i = i + 2 }
+  s.other
+}
+fn in_set_folded(s: Set, c: Int): Truth {
+  let u = folded(c)
+  let l = if u >= 65 and u <= 90 { u + 32 } else { other_case(u, false) }
+  let there = in_plain(s, c) or in_plain(s, u) or in_plain(s, l)
+  there != s.other
+}
+fn in_plain(s: Set, c: Int): Truth = in_set(s, c) != s.other
+fn folded(c: Int): Int {
+  if c >= 97 and c <= 122 { return c - 32; }
+  if c < 128 { return c; }
+  let u = other_case(c, true)
+  if u < 128 { c } else { u }
+}
+
+# ---- how many times -------------------------------------------------------------------------------------------------------------
+# How long `{n}`, `{n,}` or `{n,m}` is there, or 0.
+fn times_there(r: Reader): Int {
+  let i = r.at + 1
+  let from = i
+  while digit_there(r.t, i) { i = i + 1 }
+  if i == from { return 0; }
+  if byte_or(r.t, i) == 44 { i = i + 1; while digit_there(r.t, i) { i = i + 1 } }
+  if byte_or(r.t, i) == 125 { i + 1 - r.at } else { 0 }
+}
+fn read_times(r: Reader, from: Int, group: Int) {
+  let c = r.out
+  let b = seen(r)
+  let least = 0
+  let most = no_end.last
+  if b == 42 { r.at = r.at + 1 } else {
+    if b == 43 { least = 1; r.at = r.at + 1 } else {
+      if b == 63 { most = 1; r.at = r.at + 1 } else {
+        if b != 123 { return; }
+        let long = times_there(r)
+        if long == 0 { return; }
+        let i = r.at + 1
+        while digit_there(r.t, i) { least = least * 10 + r.t[i] - 48; if least > no_end.last { least = no_end.last } i = i + 1 }
+        if r.t[i] == 125 { most = least } else {
+          i = i + 1
+          if r.t[i] != 125 { most = 0; while digit_there(r.t, i) { most = most * 10 + r.t[i] - 48; if most > no_end.last { most = no_end.last } i = i + 1 } }
+        }
+        if most < least { wrong_there(r, "numbers out of order in \{\} quantifier"); return; }
+        r.at = r.at + long
+      }
+    }
+  }
+  let greedy = 1
+  if seen(r) == 63 { greedy = 0; r.at = r.at + 1 }
+  let next = seen(r)
+  if next == 42 or next == 43 or next == 63 { wrong_there(r, "Nothing to repeat"); return; }
+  if next == 123 { if times_there(r) > 0 { wrong_there(r, "Nothing to repeat"); return; } }
+  let kind = c.of[from]
+  let long = c.count - from
+  if (long == 1 and (kind == 2 or kind == 3)) or (long == 2 and (kind == 1 or kind == 4)) {
+    let what = if long == 2 { c.of[from + 1] } else { 0 }
+    c.count = from
+    emit(c, 16)
+    emit(c, least)
+    emit(c, most)
+    emit(c, greedy)
+    emit(c, kind)
+    emit(c, what)
+    return;
+  }
+  if least == 0 and most == 1 and r.group == group {
+    emit_before(c, from, 3)
+    c.of[from] = 9
+    c.of[from + 1] = greedy
+    c.of[from + 2] = c.count - from
+    return;
+  }
+  let counts = r.slot
+  r.slot = counts + 2
+  emit_before(c, from, 14)
+  c.of[from] = 12
+  c.of[from + 1] = counts
+  c.of[from + 2] = 0
+  c.of[from + 3] = 14
+  c.of[from + 4] = counts
+  c.of[from + 5] = least
+  c.of[from + 6] = most
+  c.of[from + 7] = greedy
+  c.of[from + 9] = 13
+  c.of[from + 10] = group * 2
+  c.of[from + 11] = r.group * 2
+  c.of[from + 12] = 11
+  c.of[from + 13] = counts + 1
+  let back = c.count
+  emit(c, 15)
+  emit(c, counts)
+  emit(c, counts + 1)
+  emit(c, least)
+  emit(c, from + 3 - back)
+  c.of[from + 8] = c.count - (from + 3)
+}
+
+# ---- what a match may begin with ----------------------------------------------------------------------------------------------------
+# Where a match may take nothing, it may begin with anything.
+fn begin_any(p: Pattern) { p.low = -1; p.high = -1 }
+fn begin_one(p: Pattern, kind: Int, what: Int) {
+  if kind == 1 { begin_char(p, what); return; }
+  if kind == 4 {
+    let s = p.sets[what]
+    if s is Set { for c in 0 .. 128 { if (if p.folds { in_set_folded(s, c) } else { in_set(s, c) }) { begin_with_char(p, c) } } }
+    return;
+  }
+  begin_any(p)
+}
+fn begin_char(p: Pattern, c: Int) {
+  if c < 128 { begin_with_char(p, c); if p.folds and c >= 65 and c <= 90 { begin_with_char(p, c + 32) } }
+}
+fn begin_with_char(p: Pattern, c: Int) { if c < 64 { p.low = with_bit(p.low, c) } else { p.high = with_bit(p.high, c - 64) } }
+fn begin_with(p: Pattern, from: Int, depth: Int) {
+  let pc = from
+  if depth > 40 { begin_any(p); return; }
+  while true {
+    let op = p.code[pc]
+    if op == 1 or op == 4 { begin_one(p, op, p.code[pc + 1]); return; }
+    if op == 16 {
+      begin_one(p, p.code[pc + 4], p.code[pc + 5])
+      if p.code[pc + 1] > 0 { return; }
+      pc = pc + 6
+    } else {
+      if op == 9 { begin_with(p, pc + 3, depth + 1); pc = pc + p.code[pc + 2] } else {
+        if op == 10 { pc = pc + p.code[pc + 1] } else {
+          if op == 11 { pc = pc + 2 } else {
+            if op == 12 or op == 13 { pc = pc + 3 } else {
+              if op == 14 {
+                if p.code[pc + 2] == 0 { begin_with(p, pc + p.code[pc + 5], depth + 1) }
+                pc = pc + 6
+              } else {
+                if op == 5 or op == 7 or op == 8 { pc = pc + 1 } else { begin_any(p); return; }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+# ---- run --------------------------------------------------------------------------------------------------------------------------------
+# What there is to go back to, three numbers each: where to go on and at which byte; or, less than 0, a slot and what
+# it had; or 2^32 more, one character less of as many as were taken, down to a byte; or 2^33 more, one character more.
+object Matcher { var slots: [Int], var ways: [Int], var top: Int }
+kept matcher: Matcher = new Matcher { slots: array [Int; 64], ways: array [Int; 384], top: 0 }
+fn keep_way(m: Matcher, a: Int, b: Int, c: Int) {
+  let n = m.top
+  if n + 3 > m.ways.room { more_ways(m) }
+  m.ways[n] = a
+  m.ways[n + 1] = b
+  m.ways[n + 2] = c
+  m.top = n + 3
+}
+fn more_ways(m: Matcher) {
+  if m.ways.room > 100000000 { error "RangeError: a regular expression has too many ways to go back to" }
+  m.ways = grown(m.ways, m.ways.room * 2)
+}
+fn put_slot(m: Matcher, at: Int, v: Int) { keep_way(m, -1 - at, m.slots[at], 0); m.slots[at] = v }
+fn line_ends(b: Bytes, at: Int): Truth {
+  let c = b[at]
+  if c == 10 or c == 13 { return true; }
+  if c == 226 and at + 2 < b.length { return b[at + 1] == 128 and (b[at + 2] == 168 or b[at + 2] == 169); }
+  false
+}
+# Where the character at `at` ends, if it is one of those; or -1.
+fn take(p: Pattern, b: Bytes, at: Int, kind: Int, what: Int): Int {
+  if at >= b.length { return -1; }
+  let c = b[at]
+  if kind == 1 {
+    if c < 128 { return if (if p.folds { folded(c) } else { c }) == what { at + 1 } else { -1 }; }
+    let x = point_at(b, at)
+    return if (if p.folds { folded(x) } else { x }) == what { at + width_at(b, at) } else { -1 };
+  }
+  if kind == 4 {
+    let s = p.sets[what]
+    if s is Set {
+      if c < 128 and not p.folds {
+        let there = ((if c < 64 { s.low >> c } else { s.high >> (c - 64) }) & 1) == 1
+        return if there != s.other { at + 1 } else { -1 };
+      }
+      let x = point_at(b, at)
+      return if (if p.folds { in_set_folded(s, x) } else { in_set(s, x) }) { at + width_at(b, at) } else { -1 };
+    }
+  }
+  if kind == 2 { if line_ends(b, at) { return -1; } }
+  at + (if c < 128 { 1 } else { width_at(b, at) })
+}
+fn before_there(b: Bytes, at: Int): Int {
+  let i = at - 1
+  while i > 0 and b[i] & 192 == 128 { i = i - 1 }
+  i
+}
+fn word_at(b: Bytes, at: Int): Truth {
+  if at < 0 or at >= b.length { return false; }
+  digit_of(b[at]) < 36 or b[at] == 95
+}
+# Where the text the group matched ends if it is there again, or begins if it is before; or -1.
+fn again_there(p: Pattern, m: Matcher, b: Bytes, at: Int, group: Int, back: Truth): Int {
+  let from = m.slots[group * 2]
+  let to = m.slots[group * 2 + 1]
+  if from < 0 or to < 0 { return at; }
+  let n = to - from
+  let start = if back { at - n } else { at }
+  if start < 0 or start + n > b.length { return -1; }
+  for i in 0 .. n { if b[from + i] != b[start + i] { if not p.folds { return -1; } if folded(b[from + i]) != folded(b[start + i]) { return -1; } } }
+  if back { start } else { at + n }
+}
+# Runs the program from `start` at byte `from`: where it ends, or -1.
+fn run(p: Pattern, m: Matcher, b: Bytes, start: Int, from: Int): Int {
+  let base = m.top
+  let pc = start
+  let at = from
+  let code = p.code
+  while true {
+    let op = code[pc]
+    let next = -1
+    if op == 1 {
+      let c = code[pc + 1]
+      if c < 128 and not p.folds { if at < b.length { if b[at] == c { next = pc + 2; at = at + 1 } } } else {
+        let to = take(p, b, at, 1, c)
+        if to >= 0 { at = to; next = pc + 2 }
+      }
+    } else { if op == 16 {
+      let least = code[pc + 1]
+      let most = code[pc + 2]
+      let kind = code[pc + 4]
+      let what = code[pc + 5]
+      let n = 0
+      let floor = at
+      let to = at
+      let limit = if code[pc + 3] == 1 { most } else { least }
+      while to >= 0 and n < limit {
+        to = take(p, b, at, kind, what)
+        if to >= 0 { n = n + 1; at = to; if n == least { floor = to } }
+      }
+      if n >= least {
+        next = pc + 6
+        if code[pc + 3] == 1 { if at > floor { keep_way(m, next + 4294967296, at, floor) } } else { if n < most { keep_way(m, pc + 8589934592, at, n) } }
+      }
+    } else { if op == 4 {
+      let to = take(p, b, at, 4, code[pc + 1])
+      if to >= 0 { at = to; next = pc + 2 }
+    } else { if op == 11 {
+      put_slot(m, code[pc + 1], at)
+      next = pc + 2
+    } else { if op == 9 {
+      let other = pc + code[pc + 2]
+      if code[pc + 1] == 1 { keep_way(m, other, at, 0); next = pc + 3 } else { keep_way(m, pc + 3, at, 0); next = other }
+    } else { if op == 10 { next = pc + code[pc + 1] } else {
+      if op == 0 { return at; }
+      let given = other_op(p, m, b, pc, at)
+      if given >= 0 { next = given >> 32; at = given & 4294967295 }
+    } } } } } }
+    if next >= 0 { pc = next } else {
+      # Back to the last other way there is.
+      let going = true
+      while going {
+        if m.top == base { return -1; }
+        let n = m.top - 3
+        let a = m.ways[n]
+        m.top = n
+        if a < 0 { m.slots[-1 - a] = m.ways[n + 1] } else {
+          going = false
+          at = m.ways[n + 1]
+          if a < 4294967296 { pc = a } else { if a < 8589934592 {
+            pc = a - 4294967296
+            let floor = m.ways[n + 2]
+            at = before_there(b, at)
+            if code[pc] == 1 {
+              # What comes next is a character: only where that is is it worth going on.
+              let c = code[pc + 1]
+              if c < 128 and not p.folds { while at > floor and byte_or(b, at) != c { at = before_there(b, at) } }
+            }
+            if at > floor { keep_way(m, a, at, floor) }
+          } else {
+            let of = a - 8589934592
+            let to = take(p, b, at, code[of + 4], code[of + 5])
+            if to < 0 { going = true } else {
+              at = to
+              if m.ways[n + 2] + 1 < code[of + 2] { keep_way(m, a, at, m.ways[n + 2] + 1) }
+              pc = of + 6
+            }
+          } }
+        }
+      }
+    }
+  }
+  -1
+}
+# The rarer ones: where it goes on, 2^32 times, and at which byte; or -1.
+fn other_op(p: Pattern, m: Matcher, b: Bytes, pc: Int, at: Int): Int {
+  let code = p.code
+  let op = code[pc]
+  if op == 2 or op == 3 { let to = take(p, b, at, op, 0); return if to < 0 { -1 } else { ((pc + 1) << 32) + to }; }
+  if op == 5 { return if at == 0 or (p.lines and line_before(b, at)) { ((pc + 1) << 32) + at } else { -1 }; }
+  if op == 6 { return if at == b.length or (p.lines and line_ends_there(b, at)) { ((pc + 1) << 32) + at } else { -1 }; }
+  if op == 7 or op == 8 { return if (word_at(b, at - 1) != word_at(b, at)) == (op == 7) { ((pc + 1) << 32) + at } else { -1 }; }
+  if op == 12 { put_slot(m, code[pc + 1], code[pc + 2]); return ((pc + 3) << 32) + at; }
+  if op == 13 { for i in code[pc + 1] .. code[pc + 2] { if m.slots[i] != -1 { put_slot(m, i, -1) } } return ((pc + 3) << 32) + at; }
+  if op == 14 {
+    let n = m.slots[code[pc + 1]]
+    let out = pc + code[pc + 5]
+    if n < code[pc + 2] { return ((pc + 6) << 32) + at; }
+    if n >= code[pc + 3] { return (out << 32) + at; }
+    if code[pc + 4] == 1 { keep_way(m, out, at, 0); return ((pc + 6) << 32) + at; }
+    keep_way(m, pc + 6, at, 0)
+    return (out << 32) + at;
+  }
+  if op == 15 {
+    let n = m.slots[code[pc + 1]]
+    # A time that took nothing is none, once there are enough.
+    if n >= code[pc + 3] and m.slots[code[pc + 2]] == at { return -1; }
+    put_slot(m, code[pc + 1], n + 1)
+    return ((pc + code[pc + 4]) << 32) + at;
+  }
+  if op == 17 or op == 49 { let to = again_there(p, m, b, at, code[pc + 1], op == 49); return if to < 0 { -1 } else { ((pc + 2) << 32) + to }; }
+  if op == 18 {
+    let base = m.top
+    let to = run(p, m, b, pc + 3, at)
+    let on = ((pc + code[pc + 2]) << 32) + at
+    if to < 0 { return if code[pc + 1] == 1 { -1 } else { on }; }
+    if code[pc + 1] == 0 {
+      while m.top > base { let n = m.top - 3; m.top = n; if m.ways[n] < 0 { m.slots[-1 - m.ways[n]] = m.ways[n + 1] } }
+      return -1;
+    }
+    # It does not go back into it, but what groups in it had before is still to be put back.
+    let n = base
+    let i = base
+    while i < m.top { if m.ways[i] < 0 { m.ways[n] = m.ways[i]; m.ways[n + 1] = m.ways[i + 1]; n = n + 3 } i = i + 3 }
+    m.top = n
+    return on;
+  }
+  if op >= 33 and op <= 36 {
+    if at == 0 { return -1; }
+    let from = before_there(b, at)
+    let taking = op == 33 or op == 36
+    if take(p, b, from, op - 32, if taking { code[pc + 1] } else { 0 }) < 0 { return -1; }
+    return ((pc + (if taking { 2 } else { 1 })) << 32) + from;
+  }
+  broken("a regular expression has an instruction there is none of");
+  -1
+}
+fn line_before(b: Bytes, at: Int): Truth { if b[at - 1] == 10 or b[at - 1] == 13 { return true; } if at >= 3 { b[at - 3] == 226 and line_ends(b, at - 3) } else { false } }
+fn line_ends_there(b: Bytes, at: Int): Truth { if at < b.length { line_ends(b, at) } else { true } }
+# Whether there is a match from byte `from` on, or only there: then the slots say where.
+fn found(p: Pattern, s: String, from: Int, only: Truth): Truth {
+  let m = matcher
+  let b = s.bytes
+  if m.slots.room < p.slots { m.slots = array [Int; p.slots * 2] }
+  for i in 0 .. p.slots { m.slots[i] = -1 }
+  let at = from
+  while at <= b.length {
+    if not only {
+      while at < b.length and not may_begin(p, b[at]) { at = at + 1 }
+      if at == b.length and p.low != -1 { return false; }
+    }
+    m.top = 0
+    let end = run(p, m, b, 0, at)
+    if end >= 0 { m.slots[0] = at; m.slots[1] = end; return true; }
+    if only { return false; }
+    at = at + (if at < b.length { width_at(b, at) } else { 1 })
+  }
+  false
+}
+fn may_begin(p: Pattern, c: Int): Truth {
+  if c < 64 { return (p.low >> c) & 1 == 1; }
+  if c < 128 { return (p.high >> (c - 64)) & 1 == 1; }
+  true
+}
+
+# ---- as objects ------------------------------------------------------------------------------------------------------------------------------
+kept regexp_prototype: Object = new_object(object_prototype)
+kept regexp_shape: Shape = with(root(regexp_prototype), name "lastIndex", 1)
+kept patterns: Hash = new_hash()
+# As it is written in the program: made once.
+fn pattern_written(t: Bytes): Pattern {
+  let end = t.length - 1
+  while t[end] != 47 { end = end - 1 }
+  pattern_made(string_of(cut(t, 1, end)), string_of(cut(t, end + 1, t.length)))
+}
+fn regexp_of(p: Pattern, s: Shape): RegExp {
+  if p.wrong.length > 0 { error "SyntaxError: {p.wrong}" }
+  let r = new RegExp { shape: s, fields: array [Value; 1], more: none, pattern: p }
+  r.fields[0] = 0.0
+  r
+}
+op Regexp(p) | p: Pattern => regexp_of(p, regexp_shape)
+             | error "TypeError: a regular expression is made of a pattern (this is a mistake of the compiler)"
+fn regexp_from(s: Shape, source: Value, flags: Value): RegExp {
+  let t = if source is RegExp { source.pattern.source } else { if source is Undefined { no_text } else { text_of(source) } }
+  let f = if flags is Undefined { if source is RegExp { source.pattern.flags } else { no_text } } else { text_of(flags) }
+  let k = string_of("{f.bytes}/{t.bytes}")
+  let there = hash_get(patterns, k)
+  if there is Pattern { return regexp_of(there, s); }
+  let p = pattern_made(t, f)
+  if patterns.live > 200 { hash_clear(patterns) }
+  hash_put(patterns, k, p)
+  regexp_of(p, s)
+}
+native RegExp(this, source, flags) { if source is RegExp and flags is Undefined { return source; } regexp_from(regexp_shape, source, flags) }
+native new:RegExp(of, source, flags) { let s = with(root(prototype_from(of)), name "lastIndex", 1); regexp_from(s, source, flags) }
+fn regexp_in(v: Value, n: Bytes): RegExp { if v is RegExp { return v; } error "TypeError: Method RegExp.prototype.{n} called on incompatible receiver {quietly(v)}" }
+native RegExp.prototype.get:source(this) {
+  if this == regexp_prototype { return string_of("(?:)"); }
+  source_text(regexp_in(this, "source").pattern)
+}
+# The source as it is written between slashes.
+fn source_text(p: Pattern): String {
+  let s = p.source
+  if s.units == 0 { return string_of("(?:)"); }
+  let b = s.bytes
+  if find_byte(b, 47, 0) < 0 and find_byte(b, 10, 0) < 0 { return s; }
+  let out = new_text()
+  let within = false
+  let i = 0
+  while i < b.length {
+    let c = b[i]
+    if c == 92 and i + 1 < b.length { write_byte(out, c); i = i + 1; write_byte(out, b[i]) } else {
+      if c == 91 { within = true }
+      if c == 93 { within = false }
+      if c == 47 and not within { write_byte(out, 92) }
+      if c == 10 { write(out, "\\n") } else { write_byte(out, c) }
+    }
+    i = i + 1
+  }
+  written(out)
+}
+native RegExp.prototype.get:flags(this) { if this is RegExp { sorted_flags(this.pattern) } else { no_text } }
+fn sorted_flags(p: Pattern): String {
+  let t = new_text()
+  if p.indices { write_byte(t, 100) }
+  if p.global { write_byte(t, 103) }
+  if p.folds { write_byte(t, 105) }
+  if p.lines { write_byte(t, 109) }
+  if p.all { write_byte(t, 115) }
+  if p.unicode { write_byte(t, 117) }
+  if p.sticky { write_byte(t, 121) }
+  written(t)
+}
+native RegExp.prototype.get:global(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "global").pattern.global }
+native RegExp.prototype.get:ignoreCase(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "ignoreCase").pattern.folds }
+native RegExp.prototype.get:multiline(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "multiline").pattern.lines }
+native RegExp.prototype.get:dotAll(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "dotAll").pattern.all }
+native RegExp.prototype.get:sticky(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "sticky").pattern.sticky }
+native RegExp.prototype.get:unicode(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "unicode").pattern.unicode }
+native RegExp.prototype.toString(this) {
+  let source = text_of(get_key(this, name "source", this))
+  let flags = text_of(get_key(this, name "flags", this))
+  string_of("/{source.bytes}/{flags.bytes}")
+}
+fn regexp_text(r: RegExp): Bytes = "/{source_text(r.pattern).bytes}/{sorted_flags(r.pattern).bytes}"
+# The next match as `exec` finds it, from where the last one ended if there is one to remember.
+fn next_found(r: RegExp, s: String): Truth {
+  let p = r.pattern
+  if not (p.global or p.sticky) { return found(p, s, 0, false); }
+  let from = length_said(r.fields[0])
+  if from > s.units { r.fields[0] = 0.0; return false; }
+  let there = found(p, s, byte_at(s, from), p.sticky)
+  r.fields[0] = if there { real(units_before(s, matcher.slots[1])) } else { 0.0 }
+  there
+}
+fn group_text(s: String, n: Int): Value {
+  let from = matcher.slots[n * 2]
+  let to = matcher.slots[n * 2 + 1]
+  if from < 0 or to < 0 { Undefined } else { piece(s, from, to) }
+}
+fn has_names(p: Pattern): Truth { for i in 1 .. p.groups { if p.names[i] is String { return true; } } false }
+kept match_shape: Shape = with(with(with(array_shape, name "index", 7), name "input", 7), name "groups", 7)
+fn match_array(p: Pattern, s: String): Array {
+  let a = new Array { shape: match_shape, fields: array [Value; 3], more: none, items: array [Value?; p.groups], count: p.groups }
+  for i in 0 .. p.groups { a.items[i] = group_text(s, i) }
+  a.fields[0] = real(units_before(s, matcher.slots[0]))
+  a.fields[1] = s
+  let g = match_groups(p, a)
+  a.fields[2] = g
+  a
+}
+fn match_groups(p: Pattern, a: Array): Value {
+  if not has_names(p) { return Undefined; }
+  let g = bare_object(nothing_shape)
+  for i in 1 .. p.groups { let n = p.names[i]; if n is String { set_named(g, key_of_string(n), item(a, i)) } }
+  g
+}
+native RegExp.prototype.exec(this, v) {
+  let r = regexp_in(this, "exec")
+  let s = text_of(v)
+  if next_found(r, s) { match_array(r.pattern, s) } else { Null }
+}
+native RegExp.prototype.test(this, v) {
+  let r = regexp_in(this, "test")
+  let s = text_of(v)
+  next_found(r, s)
+}
+native RegExp.prototype.compile(this, source, flags) { let r = regexp_in(this, "compile"); let to = regexp_from(regexp_shape, source, flags); r.pattern = to.pattern; r.fields[0] = 0.0; r }
+native RegExp.prototype.@match(this, v) { let s = text_of(v); matched_all(regexp_in(this, "[Symbol.match]"), s) }
+native RegExp.prototype.@matchAll(this, v) { let s = text_of(v); matches_of(regexp_in(this, "[Symbol.matchAll]"), s) }
+native RegExp.get:@species(this) = this
+native RegExp.prototype.@replace(this, v, by) { let s = text_of(v); replaced_by(regexp_in(this, "[Symbol.replace]"), s, by) }
+native RegExp.prototype.@search(this, v) { let s = text_of(v); let r = regexp_in(this, "[Symbol.search]"); if found(r.pattern, s, 0, r.pattern.sticky) { real(units_before(s, matcher.slots[0])) } else { -1.0 } }
+native RegExp.prototype.@split(this, v, limit) { let s = text_of(v); split_by(regexp_in(this, "[Symbol.split]"), s, limit) }
+fn matched_all(r: RegExp, s: String): Value {
+  let p = r.pattern
+  if not p.global { return if next_found(r, s) { match_array(p, s) } else { Null }; }
+  let out = new_array(4)
+  let at = 0
+  while at <= s.bytes.length {
+    if found(p, s, at, p.sticky) {
+      push(out, group_text(s, 0))
+      at = past_match(s)
+    } else { at = s.bytes.length + 1 }
+  }
+  r.fields[0] = 0.0
+  if out.count == 0 { Null } else { out }
+}
+# Where to look for the next: after this one, and past a character where this one took none.
+fn past_match(s: String): Int {
+  let to = matcher.slots[1]
+  if to > matcher.slots[0] { return to; }
+  if to < s.bytes.length { to + width_at(s.bytes, to) } else { to + 1 }
+}
+fn matches_of(r: RegExp, s: String): Value {
+  if not r.pattern.global { error "TypeError: String.prototype.matchAll called with a non-global RegExp argument" }
+  let out = new_array(4)
+  let at = byte_at(s, length_said(r.fields[0]))
+  while at <= s.bytes.length {
+    if found(r.pattern, s, at, r.pattern.sticky) { at = past_match(s); push(out, match_array(r.pattern, s)) } else { at = s.bytes.length + 1 }
+  }
+  iterating(out, 0)
+}
+fn split_by(r: RegExp, s: String, limit: Value): Value {
+  let p = r.pattern
+  let out = new_array(4)
+  let most = if limit is Undefined { 4294967295 } else { uint32(number_of(limit)) }
+  if most == 0 { return out; }
+  let n = s.bytes.length
+  if n == 0 { if not found(p, s, 0, true) { push(out, s) } return out; }
+  let from = 0
+  let at = 0
+  while at < n {
+    if found(p, s, at, false) {
+      let start = matcher.slots[0]
+      let end = matcher.slots[1]
+      if start >= n { at = n } else {
+        if end == from or (end == start and start == from) { at = start + width_at(s.bytes, start) } else {
+          push(out, piece(s, from, start))
+          if out.count == most { return out; }
+          for i in 1 .. p.groups { push(out, group_text(s, i)); if out.count == most { return out; } }
+          from = end
+          at = if end == start { end + width_at(s.bytes, end) } else { end }
+        }
+      }
+    } else { at = n }
+  }
+  push(out, piece(s, from, n))
+  out
+}
+fn replaced_by(r: RegExp, s: String, by: Value): Value {
+  let p = r.pattern
+  let calls = callable(by)
+  let with_text = if calls { no_text } else { text_of(by) }
+  let plain = find_byte(with_text.bytes, 36, 0) < 0
+  let out = new_text()
+  let from = 0
+  let at = if p.sticky and not p.global { byte_at(s, length_said(r.fields[0])) } else { 0 }
+  let any = false
+  while at <= s.bytes.length {
+    if found(p, s, at, p.sticky) {
+      any = true
+      let start = matcher.slots[0]
+      let end = matcher.slots[1]
+      at = if p.global { past_match(s) } else { s.bytes.length + 1 }
+      if p.sticky and not p.global { r.fields[0] = real(units_before(s, end)) }
+      write(out, cut(s.bytes, from, start))
+      if calls {
+        let a = match_array(p, s)
+        let given = array [Value; p.groups + (if has_names(p) { 3 } else { 2 })]
+        for i in 0 .. p.groups { given[i] = item(a, i) }
+        given[p.groups] = a.fields[0]
+        given[p.groups + 1] = s
+        if has_names(p) { given[p.groups + 2] = a.fields[2] }
+        let v = again Call(by, Undefined, given...)
+        let t = text_of(v)
+        write(out, t.bytes)
+      } else { if plain { write(out, with_text.bytes) } else { write_with_groups(out, with_text.bytes, s, p, start, end) } }
+      from = end
+    } else { at = s.bytes.length + 1 }
+  }
+  if p.global { r.fields[0] = 0.0 }
+  if not any { return s; }
+  write(out, cut(s.bytes, from, s.bytes.length))
+  written(out)
+}
+# The same as `write_replacement`, with `$1`, `$12` and `$<name>` too.
+fn write_with_groups(out: Text, by: Bytes, s: String, p: Pattern, from: Int, to: Int) {
+  let i = 0
+  while i < by.length {
+    let c = by[i]
+    let next = if c == 36 { byte_or(by, i + 1) } else { 0 }
+    let group = -1
+    let long = 2
+    if next >= 48 and next <= 57 {
+      group = next - 48
+      if digit_there(by, i + 2) and group * 10 + byte_or(by, i + 2) - 48 < p.groups { group = group * 10 + by[i + 2] - 48; long = 3 }
+      if group == 0 or group >= p.groups { group = -1 }
+    }
+    if next == 60 and has_names(p) {
+      let end = find_byte(by, 62, i)
+      if end > 0 {
+        let n = cut(by, i + 2, end)
+        long = end + 1 - i
+        group = p.groups
+        for j in 1 .. p.groups { let k = p.names[j]; if k is String { if k.bytes == n { group = j } } }
+      }
+    }
+    if group >= 0 {
+      if group < p.groups { if matcher.slots[group * 2] >= 0 and matcher.slots[group * 2 + 1] >= 0 { write(out, cut(s.bytes, matcher.slots[group * 2], matcher.slots[group * 2 + 1])) } }
+      i = i + long
+    } else {
+      if next == 36 or next == 38 or next == 96 or next == 39 { write_replacement(out, cut(by, i, i + 2), s, from, to); i = i + 2 } else { write_byte(out, c); i = i + 1 }
+    }
+  }
+}
+# What a text's own functions do with what they are given for a pattern: the way it says itself, or none.
+fn own_way(v: Value, s: Symbol): Value {
+  if not (v is Object) { return Undefined; }
+  let f = get_key(v, key_of_symbol(s), v)
+  if callable(f) { f } else { Undefined }
+}
+native String.prototype.match(this, v) {
+  let way = own_way(v, symbol_match)
+  if callable(way) { return call1(way, v, this); }
+  let s = text_this(this, "match")
+  matched_all(regexp_from(regexp_shape, v, Undefined), s)
+}
+native String.prototype.matchAll(this, v) {
+  if v is RegExp { if not v.pattern.global { error "TypeError: String.prototype.matchAll called with a non-global RegExp argument" } }
+  let way = own_way(v, symbol_match_all)
+  if callable(way) { return call1(way, v, this); }
+  let s = text_this(this, "matchAll")
+  matches_of(regexp_from(regexp_shape, v, string_of("g")), s)
+}
+native String.prototype.search(this, v) {
+  let way = own_way(v, symbol_search)
+  if callable(way) { return call1(way, v, this); }
+  let s = text_this(this, "search")
+  let r = regexp_from(regexp_shape, v, Undefined)
+  if found(r.pattern, s, 0, false) { real(units_before(s, matcher.slots[0])) } else { -1.0 }
+}

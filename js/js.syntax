@@ -9,7 +9,11 @@ space Space;
 word Word;
 comment Comment;
 
-Program   = ("#!" [^\n]*)? Space @program((!End !Closing Item)*) ProgramEnds;
+# What begins with a byte no program has is the text of a function or of a program that one makes as it runs (programs.rt).
+Program   = "\x01" Space @program(@textfunction(@lambda('function' @lambdaname(BindName?) Function))) ProgramEnds
+          | "\x02" Space @program(@textprogram((!End !Closing Item)*)) ProgramEnds
+          | "\x03" Space @program(@textlibrary((!End !Closing Item)*)) ProgramEnds
+          | ("#!" [^\n]*)? Space @program((!End !Closing Item)*) ProgramEnds;
 Closing   = "}" | ")" | "]";
 Semi      = ';' | &"}" | End | Newline | NoSymbol;
 
@@ -147,7 +151,9 @@ Primary   = @async_generator_lambda('async' !Newline 'function' '*' @lambdaname(
           | @classvalue('class' @lambdaname((!'extends' BindName)?) Class)
           | @this('this') | @null('null') | @true('true') | @false('false')
           | Number | String | Template | Regex | Array | Object
-          | @paren('(' Expression GroupCloses) | Name | NoSymbol;
+          | @paren('(' Expression GroupCloses) | Name
+          # An operation of the engine, as the part of the library that is a program itself has them (library.js).
+          | @builtin("%%" @builtinname(NameText) Space Args) | NoSymbol;
 Array     = @array('[' (@hole(",") Space | @spread('...' Expected) (',' | &"]") | !("]" | End) @element(Assign) (',' | &"]"))* IndexCloses);
 Object    = @object('{' (ObjectItem (',' ObjectItem)* ','?)? TableCloses);
 ObjectItem = @spread('...' Expected) | @pair(Key ':' Expected) | Method
@@ -163,7 +169,7 @@ Hex       = [0-9a-fA-F];
 String    = (["] @string(([^"\\\n\r] | "\\" ("\r\n" | .))*) StringCloses | ['] @string(([^'\\\n\r] | "\\" ("\r\n" | .))*) SingleCloses) Space;
 Template  = @template("`" (@chars(TemplateChar+) | "${" Space @hole(Expression) "}")* TemplateCloses) Space;
 TemplateChar = [^`\\$] | "\\" . | "$" !"{";
-Regex     = @regex("/" ![*/] @source(RegexChar+) "/" @flags(Word*)) Space;
+Regex     = @regex(@pattern("/" ![*/] RegexChar+ "/" Word*)) Space;
 RegexChar = "\\" [^\n\r] | "[" ("\\" [^\n\r] | [^\]\\\n\r])* "]" | [^/\x5b\\\n\r];
 
 BindName  = !Reserved @bind(NameText) Space;

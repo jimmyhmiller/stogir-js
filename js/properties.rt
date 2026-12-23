@@ -23,8 +23,9 @@ fn dress(f: Function) {
   if f is Closure {
     length = f.template.takes
     if f.template.name is Key { called = f.template.name.text }
+    if of_library(f.template) { length = said_length(called, length); called = last_name(called) }
   }
-  if f is Native { length = if f.arity > 0 { f.arity - 1 } else { 0 }; called = last_name(f.name.text) }
+  if f is Native { length = said_length(f.name.text, if f.arity > 0 { f.arity - 1 } else { 0 }); called = last_name(f.name.text) }
   if slot_of_own(f, name "length") < 0 { add_field(f, name "length", real(length), 4) }
   if slot_of_own(f, name "name") < 0 { add_field(f, name "name", called, 4) }
   if f is Closure {
@@ -33,18 +34,38 @@ fn dress(f: Function) {
       add_field(p, name "constructor", f, 5)
       add_field(f, name "prototype", p, if f.template.how == 0 { 1 } else { 0 })
     }
+    if (f.template.how == 4 or f.template.how == 6) and slot_of_own(f, name "prototype") < 0 {
+      add_field(f, name "prototype", new_object(if f.template.how == 4 { generator_prototype } else { async_generator_prototype }), 1)
+    }
   }
 }
+# Whether it is of the part of the library that is a program itself.
+fn of_library(t: Template): Truth = t.source.length > 0 and t.source[0] == 3
 fn slot_of_own(o: Object, k: Key): Int {
   if o.shape.loose is Dictionary { return dictionary_place(o.shape.loose, k); }
   let at = slot(o.shape, k)
   if at is Shape { at.count - 1 } else { -1 }
 }
 # A native function is named for where it is: `Array.prototype.push`, `Map.prototype.get:size`.
+# Its last part; and `get size` of `get:size`, and `[Symbol.iterator]` of `@iterator`.
 fn last_name(s: String): String {
   let from = 0
   for i in 0 .. s.bytes.length { if s.bytes[i] == 46 or s.bytes[i] == 58 { from = i + 1 } }
-  string_of(cut(s.bytes, from, s.bytes.length))
+  let last = cut(s.bytes, from, s.bytes.length)
+  if last.length > 0 { if last[0] == 64 { last = "[Symbol.{cut(last, 1, last.length)}]" } }
+  if from >= 4 { if matches_at(s.bytes, from - 4, "get:") { return string_of("get {last}"); } if matches_at(s.bytes, from - 4, "set:") { return string_of("set {last}"); } }
+  string_of(last)
+}
+# How many a function of the library says it takes, where that is not how many it is written to: lengths.txt has `;name n;`.
+kept lengths: String = string_of(file "lengths.txt")
+fn said_length(n: String, written: Int): Int {
+  let b = lengths.bytes
+  let i = find_byte(b, 59, 0)
+  while i >= 0 and i + 1 < b.length {
+    if matches_at(b, i + 1, n.bytes) { let e = i + 1 + n.bytes.length; if b[e] == 32 { return b[e + 1] - 48; } }
+    i = find_byte(b, 59, i + 1)
+  }
+  written
 }
 fn state_of(o: Object): Int = if o.more is More { o.more.state } else { 0 }
 
@@ -92,6 +113,7 @@ fn get_key(from: Value, k: Key, receiver: Value): Value {
     if at is Boxed { if k == name "length" { if is_string(at.value) { return real(units_of(at.value)); } } }
     let found = own(at, k)
     if found >= 0 { return field_read(at, found, receiver); }
+    if at.shape.loose is Dictionary { let p = proxy_of(at); if p is Proxied { return proxy_get(p, k, receiver); } }
     at = at.shape.proto
   }
   Undefined
@@ -109,12 +131,14 @@ fn get_at(from: Value, i: Int, receiver: Value): Value {
       if v is Accessor { if v.getter is Undefined { return Undefined; } return call0(v.getter, receiver); }
       return v;
     }
+    if at.shape.loose is Dictionary { let p = proxy_of(at); if p is Proxied { return proxy_get(p, key_of(real(i)), receiver); } }
     at = at.shape.proto
   }
   Undefined
 }
 # What an object has itself by a whole number, or none.
 fn own_at(o: Object, i: Int): Value? {
+  if o is Typed { return if i < o.count { typed_get(o, i) } else { none }; }
   if o is Listed { if i < o.count { let v = o.items[i]; if not (v is none) { return v; } } }
   if o is Boxed { if is_string(o.value) { if i < units_of(o.value) { return unit_text(unit_at(flat(o.value), i)); } } }
   if o.more is More { if o.more.numbers is Hash { return hash_get(o.more.numbers, real(i)); } }
@@ -135,84 +159,127 @@ fn quietly(v: Value): Bytes {
 }
 
 # ---- writing ------------------------------------------------------------------------------------------------------
-fn set_key(o: Value, k: Key, v: Value) {
-  if k.index >= 0 { set_at(o, k.index, v); return; }
+# What writes says what is wrong with that, and "" where nothing is: only a strict program is told (`set_key`).
+fn set_key(o: Value, k: Key, v: Value) { let wrong = put_key(o, k, v, o); if wrong.length > 0 { error "{wrong}" } }
+fn set_at(o: Value, i: Int, v: Value) { let wrong = put_at(o, i, v); if wrong.length > 0 { error "{wrong}" } }
+fn set_value(o: Value, k: Value, v: Value) { let wrong = put_value(o, k, v); if wrong.length > 0 { error "{wrong}" } }
+# `receiver`: what the property is of from then on, and what a setter is called on.
+fn put_key(o: Value, k: Key, v: Value, receiver: Value): Bytes {
+  if o != receiver { return put_through(o, k, v, receiver); }
+  if k.index >= 0 { return put_at(o, k.index, v); }
   if not (o is Object) {
     if o is Undefined or o is Null { error "TypeError: Cannot set properties of {o} (setting '{k}')" }
-    set_primitive(o, k, v)
-    return;
+    return put_through(prototype_for(o), k, v, o);
   }
-  if o is Listed { if k == name "length" { set_length(o, v); return; } }
+  if o is Listed { if k == name "length" { if state_of(o) == 3 { return "TypeError: Cannot assign to read only property 'length' of object '[object Array]'"; } set_length(o, v); return ""; } }
   let found = own(o, k)
   if found >= 0 {
     if found & 9 == 1 {
       o.fields[found >> 4] = v
       if k == name "prototype" { if o is Closure { o.initial = none } }
-      return;
+      return "";
     }
-    write_guarded(o, found, k, v, o)
-    return;
+    return put_guarded(o, found, k, v, o);
   }
-  if k.guarded {
-    let at = o.shape.proto
-    while at is Object {
-      let there = own(at, k)
-      if there >= 0 and there & 9 != 1 { write_guarded(at, there, k, v, o); return; }
-      if there >= 0 { at = none } else { at = at.shape.proto }
-    }
-  }
-  if state_of(o) > 0 { error "TypeError: Cannot add property {k}, object is not extensible" }
-  add_field(o, k, v, 7)
-}
-# A property that is no plain one is written: by its setter, if it has one.
-fn write_guarded(at: Object, found: Int, k: Key, v: Value, receiver: Value) {
-  if found & 8 == 0 { error "TypeError: Cannot assign to read only property '{k}' of object" }
-  let a = at.fields[found >> 4]
-  if a is Accessor { if callable(a.setter) { call1(a.setter, receiver, v); return; } }
-  error "TypeError: Cannot set property {k} of {quietly(at)} which has only a getter"
-}
-fn set_primitive(o: Value, k: Key, v: Value) {
-  let at: Object? = prototype_for(o)
+  if o.shape.loose is Dictionary { let p = proxy_of(o); if p is Proxied { return proxy_put(p, k, v, receiver); } }
+  # What it has its properties from is looked through where one there may say otherwise.
+  let at = o.shape.proto
   while at is Object {
-    let there = own(at, k)
-    if there >= 0 { if there & 8 != 0 { write_guarded(at, there, k, v, o); return; } }
+    if k.guarded { let there = own(at, k); if there >= 0 { if there & 9 != 1 { return put_guarded(at, there, k, v, o); } return put_new(o, k, v); } }
+    if at.shape.loose is Dictionary { let p = proxy_of(at); if p is Proxied { return proxy_put(p, k, v, receiver); } }
     at = at.shape.proto
   }
+  put_new(o, k, v)
 }
-fn set_at(o: Value, i: Int, v: Value) {
+fn put_new(o: Object, k: Key, v: Value): Bytes {
+  if state_of(o) > 0 { return "TypeError: Cannot add property {k}, object is not extensible"; }
+  add_field(o, k, v, 7)
+  ""
+}
+# The same, where what the property is looked for in is not what is written to.
+fn put_through(o: Value, k: Key, v: Value, receiver: Value): Bytes {
+  let at: Object? = if o is Object { o } else { prototype_for(o) }
+  while at is Object {
+    if k.index >= 0 {
+      let there = own_at(at, k.index)
+      if there is Accessor { return put_by(there, k, v, receiver, at); }
+      if not (there is none) { at = none }
+    } else {
+      let there = own(at, k)
+      if there >= 0 { if there & 9 != 1 { return put_guarded(at, there, k, v, receiver); } at = none }
+    }
+    if at is Object {
+      let p = proxy_of(at)
+      if p is Proxied { return proxy_put(p, k, v, receiver); }
+      at = at.shape.proto
+    }
+  }
+  if not (receiver is Object) { return "TypeError: Cannot create property '{k}' on {type_of(receiver).bytes} '{quietly(receiver)}'"; }
+  let p = proxy_of(receiver)
+  if p is Proxied {
+    let d = proxy_description(p, k)
+    let to = plain_object()
+    set_named(to, name "value", v)
+    if d is Undefined { set_named(to, name "writable", True); set_named(to, name "enumerable", True); set_named(to, name "configurable", True) }
+    return proxy_define(p, k, to);
+  }
+  if k.index >= 0 { return put_at(receiver, k.index, v); }
+  let found = own(receiver, k)
+  if found < 0 { if receiver is Listed and k == name "length" { set_length(receiver, v); return ""; } return put_new(receiver, k, v); }
+  if found & 9 != 1 { return "TypeError: Cannot assign to read only property '{k}' of object"; }
+  receiver.fields[found >> 4] = v
+  if k == name "prototype" { if receiver is Closure { receiver.initial = none } }
+  ""
+}
+# A property that is no plain one is written: by its setter, if it has one.
+fn put_guarded(at: Object, found: Int, k: Key, v: Value, receiver: Value): Bytes {
+  if found & 8 == 0 { return "TypeError: Cannot assign to read only property '{k}' of object '{quietly(at)}'"; }
+  put_by(at.fields[found >> 4], k, v, receiver, at)
+}
+fn put_by(a: Value, k: Key, v: Value, receiver: Value, at: Object): Bytes {
+  if a is Accessor { if callable(a.setter) { call1(a.setter, receiver, v); return ""; } }
+  "TypeError: Cannot set property {k} of {quietly(at)} which has only a getter"
+}
+fn put_at(o: Value, i: Int, v: Value): Bytes {
   if not (o is Object) {
     if o is Undefined or o is Null { error "TypeError: Cannot set properties of {o} (setting '{i}')" }
-    return;
+    return "TypeError: Cannot create property '{i}' on {type_of(o).bytes} '{quietly(o)}'";
   }
+  if o.shape.loose is Dictionary { let p = proxy_of(o); if p is Proxied { return proxy_put(p, key_of(real(i)), v, o); } }
+  if o is Typed { typed_put(o, i, v); return ""; }
   if state_of(o) > 0 {
-    if state_of(o) == 3 and not (own_at(o, i) is none) { error "TypeError: Cannot assign to read only property '{i}' of object" }
-    if own_at(o, i) is none { error "TypeError: Cannot add property {i}, object is not extensible" }
+    if own_at(o, i) is none { return "TypeError: Cannot add property {i}, object is not extensible"; }
+    if state_of(o) == 3 { return "TypeError: Cannot assign to read only property '{i}' of object '{if o is Array { "[object Array]" } else { "#<Object>" }}'"; }
   }
   if o is Listed {
-    if i < o.count { if o.items[i] is none { if o.more is More { set_far(o, i, v); return; } } o.items[i] = v; return; }
-    if i == o.count { if o.more is More { if o.more.numbers is Hash { set_far(o, i, v); return; } } push(o, v); return; }
+    if i < o.count { if o.items[i] is none { if o.more is More { return put_far(o, i, v); } } o.items[i] = v; return ""; }
+    if i == o.count { if o.more is More { if o.more.numbers is Hash { return put_far(o, i, v); } } push(o, v); return ""; }
     # Not far past the end, the places between are left empty.
     if i < o.count * 2 + 1024 {
       if i >= o.items.room { o.items = grown(o.items, i + i / 2 + 4) }
       for j in o.count .. i { o.items[j] = none }
       o.items[i] = v
       o.count = i + 1
-      return;
+      return "";
     }
   }
-  set_far(o, i, v)
+  put_far(o, i, v)
 }
 # By a table: in objects that are no arrays, and arrays with far more places than items.
-fn set_far(o: Object, i: Int, v: Value) {
+fn put_far(o: Object, i: Int, v: Value): Bytes {
   let m = more_of(o)
   if m.numbers is none { m.numbers = new_hash() }
   let there = hash_get(m.numbers, real(i))
-  if there is Accessor {
-    if callable(there.setter) { call1(there.setter, o, v); return; }
-    error "TypeError: Cannot set property {i} of {quietly(o)} which has only a getter"
-  }
+  if there is Accessor { return put_by(there, key_of(real(i)), v, o, o); }
   hash_put(m.numbers, real(i), v)
   if o is Listed { if i >= o.count { set_far_count(o, i + 1) } }
+  ""
+}
+fn put_value(o: Value, k: Value, v: Value): Bytes {
+  if k is Number { let i = index_of(k); if i >= 0 { return put_at(o, i, v); } }
+  if o is Undefined or o is Null { error "TypeError: Cannot set properties of {o} (setting '{quietly(k)}')" }
+  let key = key_of(k)
+  put_key(o, key, v, o)
 }
 # An array whose items after a point are all in the table still says how many it has; what there is no
 # room for in `items` is none there.
@@ -233,17 +300,12 @@ fn set_length(a: Listed, v: Value) {
     a.count = n
   } else { set_far_count(a, n) }
 }
-fn set_value(o: Value, k: Value, v: Value) {
-  if k is Number { let i = index_of(k); if i >= 0 { set_at(o, i, v); return; } }
-  if o is Undefined or o is Null { error "TypeError: Cannot set properties of {o} (setting '{quietly(k)}')" }
-  let key = key_of(k)
-  set_key(o, key, v)
-}
 
 # ---- defining ------------------------------------------------------------------------------------------------------
 # The property is there from here on, whatever there was: as an object written in the program has it.
 fn define_key(o: Object, k: Key, v: Value, flags: Int) {
   if k.index >= 0 {
+    if o is Typed { if v is Accessor or k.index >= o.count { error "TypeError: Invalid typed array index" } typed_put(o, k.index, v); return; }
     if v is Accessor or not (o is Listed) { set_defined(o, k.index, v); return; }
     set_at(o, k.index, v)
     return;
@@ -281,9 +343,10 @@ fn define_accessor(o: Object, k: Key, getter: Value, setter: Value, flags: Int) 
   define_key(o, k, a, (flags & 6) + 8)
 }
 fn delete_key(o: Object, k: Key): Truth {
+  if o.shape.loose is Dictionary { let p = proxy_of(o); if p is Proxied { return proxy_delete(p, k); } }
   if k.index >= 0 {
     if own_at(o, k.index) is none { return true; }
-    if state_of(o) > 1 { return false; }
+    if state_of(o) > 1 or o is Typed { return false; }
     if o is Listed { if k.index < o.count { o.items[k.index] = none } }
     if o.more is More { if o.more.numbers is Hash { hash_remove(o.more.numbers, real(k.index)) } }
     return true;
@@ -299,6 +362,7 @@ fn delete_key(o: Object, k: Key): Truth {
   true
 }
 fn has_own(o: Object, k: Key): Truth {
+  if o.shape.loose is Dictionary { let p = proxy_of(o); if p is Proxied { let d = proxy_description(p, k); return d is Object; } }
   if k.index >= 0 { return not (own_at(o, k.index) is none); }
   if o is Listed and k == name "length" { return true; }
   if o is Boxed { if is_string(o.value) and k == name "length" { return true; } }
@@ -306,27 +370,35 @@ fn has_own(o: Object, k: Key): Truth {
 }
 fn has_key(o: Object, k: Key): Truth {
   let at: Object? = o
-  while at is Object { if has_own(at, k) { return true; } at = at.shape.proto }
+  while at is Object {
+    if at.shape.loose is Dictionary { let p = proxy_of(at); if p is Proxied { return proxy_has(p, k); } }
+    if has_own(at, k) { return true; }
+    at = at.shape.proto
+  }
   false
 }
 fn has_value(o: Object, v: Value): Truth { let k = key_of(v); has_key(o, k) }
-fn set_prototype(o: Object, p: Object?) {
-  if o.shape.proto == p { return; }
-  if state_of(o) > 0 { error "TypeError: #<Object> is not extensible" }
+fn set_prototype(o: Object, p: Object?) { let wrong = put_parent(o, p); if wrong.length > 0 { error "{wrong}" } }
+fn put_prototype(o: Object, p: Object?): Bytes {
+  if o.shape.proto == p { return ""; }
+  if state_of(o) > 0 { return "TypeError: #<Object> is not extensible"; }
   let at = p
-  while at is Object { if at == o { error "TypeError: Cyclic __proto__ value" } at = at.shape.proto }
+  while at is Object { if at == o { return "TypeError: Cyclic __proto__ value"; } at = at.shape.proto }
   let s = o.shape
-  if s.loose is Dictionary { o.shape = loose_shape(p, s.loose, s.opaque); return; }
+  if s.loose is Dictionary { o.shape = loose_shape(p, s.loose, s.opaque); return ""; }
   o.shape = again_with(s, if s.opaque { opaque_root(p) } else { root(p) }, none, 0)
+  ""
 }
 
 # ---- going through them ------------------------------------------------------------------------------------------------
 # The keys an object has itself, as values, whole numbers first and in order: those seen by whoever goes
 # through them (`all` false) or all; texts (`symbols` false) or symbols.
 fn keys_of(o: Object, all: Truth, symbols: Truth): Array {
+  if o.shape.loose is Dictionary { let p = proxy_of(o); if p is Proxied { return proxy_keys(p, all, symbols); } }
   let out = new_array(o.shape.count + 4)
   if not symbols {
     if o is Boxed { if is_string(o.value) { for i in 0 .. units_of(o.value) { push(out, number_string(real(i))) } } }
+    if o is Typed { for i in 0 .. o.count { push(out, number_string(real(i))) } }
     let numbers: Hash? = if o.more is More { o.more.numbers } else { none }
     if o is Listed { for i in 0 .. o.count { if not (own_at(o, i) is none) { push(out, number_string(real(i))) } } } else {
       if numbers is Hash {
@@ -376,8 +448,8 @@ fn number_there(a: Array, i: Int): Float { if i < 0 { return -1.0; } let v = a.i
 fn keys_through(v: Value): Array {
   if v is Undefined or v is Null { return new_array(0); }
   let o = object_of(v)
-  let out = keys_of(o, false, false)
-  let at = o.shape.proto
+  let out = keys_to_ask(o, false)
+  let at = parent_of(o)
   let seen: Hash? = none
   while at is Object {
     if at.shape.count > 0 or at.shape.loose is Dictionary or at.more is More or at is Listed {
@@ -388,7 +460,7 @@ fn keys_through(v: Value): Array {
         note_all(seen, keys_of(at, true, false))
       }
     }
-    at = at.shape.proto
+    at = parent_of(at)
   }
   out
 }

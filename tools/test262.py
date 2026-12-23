@@ -13,9 +13,11 @@ while args:
 parts = parts or ["language", "built-ins"]
 here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # What there is none of yet: said, and counted apart.
-MISSING = {"generators", "async-functions", "async-iteration", "Promise", "BigInt", "regexp", "Proxy", "Reflect", "TypedArray", "ArrayBuffer", "DataView", "Atomics",
-           "SharedArrayBuffer", "dynamic-import", "tail-call-optimization", "decorators", "Temporal", "ShadowRealm", "FinalizationRegistry", "WeakRef", "explicit-resource-management",
-           "import-defer", "source-phase-imports", "Intl-enumeration", "iterator-helpers", "class-static-fields-private-async"}
+MISSING = {"Atomics", "SharedArrayBuffer", "dynamic-import", "tail-call-optimization", "decorators", "Temporal", "ShadowRealm", "WeakRef",
+           "explicit-resource-management", "import-defer", "source-phase-imports", "import-attributes", "import.meta", "json-modules", "import-text", "import-bytes", "iterator-helpers",
+           "iterator-sequencing", "joint-iteration", "resizable-arraybuffer", "arraybuffer-transfer", "immutable-arraybuffer", "Float16Array", "uint8array-base64", "regexp-v-flag",
+           "regexp-match-indices", "regexp-modifiers", "regexp-duplicate-named-groups", "cross-realm", "IsHTMLDDA", "Intl", "Math.sumPrecise",
+           "RegExp.escape", "error-stack-accessor", "await-dictionary", "nonextensible-applies-to-private", "canonical-tz", "legacy-regexp"}
 harness = {}
 def include(name):
     if name not in harness: harness[name] = open(os.path.join(root, "harness", name), encoding="utf-8").read()
@@ -26,15 +28,18 @@ for part in parts:
     for d, _, files in ([(os.path.dirname(top), [], [os.path.basename(top)])] if top.endswith(".js") else os.walk(top)):
         for f in sorted(files):
             if f.endswith(".js") and "_FIXTURE" not in f: tests.append(os.path.join(d, f))
+# What an error of the tests' own says is on the line after.
+def first(lines): return "nothing said" if not lines else lines[0] if not lines[0].endswith("{") or len(lines) < 2 else lines[0] + " " + lines[1].strip()
 def run(path):
     text = open(path, encoding="utf-8", errors="surrogateescape").read()
     meta = (re.search(r"/\*---(.*?)---\*/", text, re.S) or [None, ""])[1]
     features = set(re.findall(r"[\w.-]+", (re.search(r"features:\s*\[(.*?)\]", meta, re.S) or [None, ""])[1]) or re.findall(r"^\s+- (\S+)", (re.search(r"features:\s*\n((?:\s+- .*\n?)*)", meta) or [None, ""])[1], re.M))
     flags = (re.search(r"flags:\s*\[(.*?)\]", meta) or [None, ""])[1]
-    if "module" in flags or "async" in flags or "CanBlock" in flags: return "skip", path, "module or async"
-    if features & MISSING or any(x.startswith("regexp-") for x in features): return "skip", path, ",".join(sorted(features & MISSING)) or "regexp"
+    if "module" in flags or "CanBlock" in flags: return "skip", path, "module"
+    if features & MISSING: return "skip", path, ",".join(sorted(features & MISSING))
     negative = re.search(r"negative:\s*\n\s+phase: (\w+)\s*\n\s+type: (\w+)", meta)
     includes = (re.search(r"includes:\s*\[(.*?)\]", meta, re.S) or [None, ""])[1].replace(",", " ").split()
+    if "async" in flags: includes = ["doneprintHandle.js"] + includes
     whole = text if "raw" in flags else "\n".join([include("assert.js"), include("sta.js")] + [include(i) for i in includes] + [text])
     for strict in ([False] if "noStrict" in flags or "raw" in flags else [True] if "onlyStrict" in flags else [False, True]):
         with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", errors="surrogateescape", delete=False) as t:
@@ -47,8 +52,8 @@ def run(path):
         said = re.sub(r"\S*/tmp\w+\.js:\d+", "FILE", said)
         lines = [l for l in said.split("\n") if l.strip() and not l.startswith(("Uncaught", "FILE", "    at"))]
         if negative: ok = code == 1 and negative[2] in said
-        else: ok = code == 0
-        if not ok: return "fail", path, ("strict: " if strict else "") + ("" if code in (0, 1) else "code %d: " % code) + ((lines or ["nothing said"])[0] if not negative else "no " + negative[2])
+        else: ok = code == 0 and ("async" not in flags or "Test262:AsyncTestComplete" in said)
+        if not ok: return "fail", path, ("strict: " if strict else "") + ("" if code in (0, 1) else "code %d: " % code) + (first(lines) if not negative else "no " + negative[2])
     return "pass", path, ""
 with ThreadPoolExecutor(jobs) as pool: results = list(pool.map(run, tests))
 said, count = collections.Counter(), collections.defaultdict(collections.Counter)

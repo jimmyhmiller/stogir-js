@@ -10,13 +10,15 @@ op CallAll(f, this, all) | all: Array => call_with(f, this, all)
                          | error "TypeError: what is spread is in an array (this is a mistake of the compiler)"
 fn call_other(f: Value, this: Value, args: Array): Value {
   if f is Bound { let all = joined_given(f, args); return call_with(f.target, f.receiver, all); }
+  if f is ProxyFunction { return proxy_call(f.parts, this, args); }
   if f is Closure {
+    if f.template.how > 3 { return call_stopping(f, this, args); }
     let called = if f.template.name is Key { f.template.name.text } else { no_text }
     error "TypeError: Class constructor {called} cannot be invoked without 'new'"
   }
   error "TypeError: {if f is Object { "object" } else { quietly(f) }} is not a function"
 }
-fn joined_given(f: Bound, args: Array): Array {
+fn joined_given(f: Bound, args: Listed): Array {
   let all = new_array(f.given.room + args.count)
   for i in 0 .. f.given.room { push(all, f.given[i]) }
   for i in 0 .. args.count { push(all, item(args, i)) }
@@ -39,13 +41,22 @@ op Method(o, const n: Key, f)
   | f: Function => f
   | error "TypeError: {quietly(o)}.{n} is not a function"
 # The `arguments` of a function, and those from the `n`th on, of all it was given.
-op ArgumentsOf(all) | all: Array => {
+op ArgumentsOf(all) | all: Listed => {
   let a = new Arguments { shape: arguments_shape, fields: array [Value; 0], more: none, items: array [Value?; all.count], count: 0 }
   for i in 0 .. all.count { push(a, item(all, i)) }
+  add_field(a, key_of_symbol(symbol_iterator), native "Array.prototype.values", 5)
   a
 }                   | error "TypeError: what a function is given is in an array (this is a mistake of the compiler)"
-op RestOf(all, const n: Int) | all: Array => {
+op RestOf(all, const n: Int) | all: Listed => {
   let a = new_array(if all.count > n { all.count - n } else { 0 })
   for i in n .. all.count { push(a, item(all, i)) }
   a
 }                            | error "TypeError: what a function is given is in an array (this is a mistake of the compiler)"
+# What `new` is of, where a function is called by it.
+op NewTarget(all) | all: Given => all.of
+                  | => Undefined
+fn target_of(o: Value): Value {
+  if o is Making { return o.of; }
+  if o is Object { let p = o.shape.proto; if p is Object { if p.more is More { return p.more.maker; } } }
+  Undefined
+}

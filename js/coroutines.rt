@@ -1,0 +1,306 @@
+# Functions that stop in the middle: generators, async functions, and those that are both. Each call of one
+# runs on a fiber of its own (engine/fiber.coil), which gives where it stops and is sent what it goes on with.
+#
+# `mode` and `sent`: how it goes on: 0 with a value, 1 with an error there, 2 by returning there. `why` it
+# stopped: 0 it waits for a promise, 1 it gave a value to whoever goes through it. `raw`: what it gave is a step
+# already, as another iterator made it. `state`: 0 not begun, 1 stopped, 2 it runs, 3 done. Those who
+# want something of an async generator wait their turn in `asked`.
+object Activation is Object {
+  fiber: Fiber, start: Closure, receiver: Value, given: Array, promise: Value, asked: Array,
+  var mode: Int, var sent: Value, var why: Int, var raw: Truth, var state: Int
+}
+object Asked { mode: Int, value: Value, promise: Promise }
+object Now { var of: Activation?, var depth: Int }
+kept now: Now = new Now { of: none, depth: 0 }
+
+kept generator_prototype: Object = new_object(iterator_prototype)
+kept async_iterator_prototype: Object = new_object(object_prototype)
+kept async_generator_prototype: Object = new_object(async_iterator_prototype)
+kept generator_functions: Object = new_object(function_prototype)
+kept async_functions: Object = new_object(function_prototype)
+kept async_generator_functions: Object = new_object(function_prototype)
+kept generator_function_shape: Shape = opaque_root(generator_functions)
+kept async_function_shape: Shape = opaque_root(async_functions)
+kept async_generator_function_shape: Shape = opaque_root(async_generator_functions)
+fn stopping_shape(how: Int): Shape = if how == 4 { generator_function_shape } else { if how == 5 { async_function_shape } else { async_generator_function_shape } }
+
+# ---- run ---------------------------------------------------------------------------------------------------
+# The function itself, whatever calling it from outside does.
+op Within(f, this, args...)
+  | f: Closure, per to = f.template, not to.all => enter f(this, args... to to.arity else Undefined)
+  | f: Closure, per to = f.template => enter f(this, array_of(args), args... to to.arity else Undefined)
+  | error "TypeError: only a function of the program runs on a fiber (this is a mistake of the runtime)"
+fibers(v) = begun(v)
+fn begun(v: Value): Value {
+  if not (v is Activation) { error "TypeError: a fiber runs a function that stops (this is a mistake of the runtime)" }
+  let given = array [Value; v.given.count]
+  for i in 0 .. v.given.count { given[i] = item(v.given, i) }
+  again Within(v.start, v.receiver, given...)
+}
+fn activation(f: Closure, this: Value, args: Array, s: Shape, promise: Value): Activation =
+  new Activation { shape: s, fields: array [Value; 0], more: none, fiber: fiber_new(), start: f, receiver: this, given: args, promise: promise, asked: new_array(0), mode: 0, sent: Undefined, why: 0, raw: false, state: 0 }
+# It goes on till it stops or ends; then `state` says which.
+fn go_on(a: Activation, mode: Int, v: Value): Value {
+  if now.depth > 1500 { error "RangeError: Maximum call stack size exceeded" }
+  let was = now.of
+  now.of = a
+  now.depth = now.depth + 1
+  a.mode = mode
+  a.sent = v
+  a.state = 2
+  let r = fiber_send(a.fiber, a)
+  now.of = was
+  now.depth = now.depth - 1
+  let ended = fiber_state(a.fiber)
+  a.state = if ended == 1 { 1 } else { 3 }
+  if ended == 5 { error r }
+  r
+}
+fn running_now(): Activation { let a = now.of; if a is Activation { return a; } error "TypeError: nothing runs that can stop (this is a mistake of the runtime)" }
+# Calling one that stops: a generator, which stops once it has what it was given; or a promise.
+fn call_stopping(f: Closure, this: Value, args: Array): Value {
+  let how = f.template.how
+  if how == 5 {
+    let p = new_promise()
+    let a = activation(f, this, args, object_shape, p)
+    run_async(a, 0, Undefined)
+    return p;
+  }
+  let q = get_key(f, name "prototype", f)
+  let s = if q is Object { root(q) } else { root(if how == 4 { generator_prototype } else { async_generator_prototype }) }
+  let a = activation(f, this, args, s, Undefined)
+  go_on(a, 0, Undefined)
+  a.state = 0
+  a
+}
+# Once what it is given is in its names, before any of the rest.
+op Stops() | => { fiber_give(Undefined); Undefined }
+
+# ---- generators -----------------------------------------------------------------------------------------------
+# What the generator goes on with, or Unset where it is to return (`Sent`).
+op Yield(v) | => { let a = running_now(); a.why = 1; stopped(a, v) }
+op Sent() | => { let a = running_now(); a.sent }
+fn stopped(a: Activation, v: Value): Value {
+  fiber_give(v)
+  if a.mode == 1 { error a.sent }
+  if a.mode == 2 { Unset } else { a.sent }
+}
+fn resumed(a: Activation, mode: Int, v: Value): Value {
+  if a.state == 2 { error "TypeError: Generator is already running" }
+  if a.state == 0 and mode != 0 { a.state = 3 }
+  if a.state == 3 {
+    if mode == 1 { error v }
+    return iterator_step(if mode == 2 { v } else { Undefined }, true);
+  }
+  let r = go_on(a, mode, v)
+  if a.raw { a.raw = false; if a.state != 3 { return r; } }
+  iterator_step(r, a.state == 3)
+}
+# What it gives next, for `for … of`: Unset at its end.
+fn next_given(a: Activation): Value {
+  if a.state == 2 { error "TypeError: Generator is already running" }
+  if a.state == 3 { return Unset; }
+  let r = go_on(a, 0, Undefined)
+  if a.raw {
+    a.raw = false
+    if a.state != 3 {
+      let done = get_key(r, name "done", r)
+      if truth(done) { return Unset; }
+      return get_key(r, name "value", r);
+    }
+  }
+  if a.state == 3 { Unset } else { r }
+}
+fn is_generator(v: Value): Truth = if v is Activation { v.start.template.how == 4 } else { false }
+fn generator_this(v: Value, n: Bytes): Activation {
+  if v is Activation { if v.start.template.how == 4 { return v; } }
+  error "TypeError: {n} method called on incompatible receiver {quietly(v)}"
+}
+native Generator.prototype.next(this, v) = resumed(generator_this(this, "next"), 0, v)
+native Generator.prototype.return(this, v) = resumed(generator_this(this, "return"), 2, v)
+native Generator.prototype.throw(this, v) = resumed(generator_this(this, "throw"), 1, v)
+# `yield*`: what the other gives is given as it is, and what is sent goes to it.
+op YieldAll(v) | => yield_all(v)
+fn yield_all(v: Value): Value {
+  let a = running_now()
+  let f = get_key(v, key_of_symbol(symbol_iterator), v)
+  if not callable(f) { error "TypeError: {quietly(v)} is not iterable" }
+  let it = call0(f, v)
+  if not (it is Object) { error "TypeError: Result of the Symbol.iterator method is not an object" }
+  let next = get_key(it, name "next", it)
+  let mode = 0
+  let sent: Value = Undefined
+  while true {
+    let r: Value = Undefined
+    if mode == 0 { r = call1(next, it, sent) } else {
+      let way = get_key(it, if mode == 1 { name "throw" } else { name "return" }, it)
+      if callable(way) { r = call1(way, it, sent) } else {
+        if mode == 2 { a.sent = sent; return Unset; }
+        let back = get_key(it, name "return", it)
+        if callable(back) { call0(back, it) }
+        error "TypeError: The iterator does not provide a 'throw' method"
+      }
+    }
+    if not (r is Object) { error "TypeError: Iterator result {quietly(r)} is not an object" }
+    let done = get_key(r, name "done", r)
+    if truth(done) {
+      let last = get_key(r, name "value", r)
+      if mode == 2 { a.sent = last; return Unset; }
+      return last;
+    }
+    a.raw = true
+    fiber_give(r)
+    mode = a.mode
+    sent = a.sent
+  }
+  Undefined
+}
+
+# ---- async functions --------------------------------------------------------------------------------------------
+fn run_async(a: Activation, mode: Int, v: Value) {
+  let bad = false
+  let r = try go_on(a, mode, v) catch e { bad = true; e }
+  let how = a.start.template.how
+  if how == 6 { gave(a, r, bad); return; }
+  let p = a.promise
+  if p is Promise and a.state == 3 { if bad { reject_promise(p, r) } else { resolve_promise(p, r) } }
+}
+op Await(v) | => awaited(v)
+fn awaited(v: Value): Value {
+  let a = running_now()
+  let p = promise_from(v)
+  a.why = 0
+  when_settled(p, new Reaction { good: a, bad: a, to: Undefined })
+  fiber_give(Undefined)
+  if a.mode == 1 { error a.sent }
+  a.sent
+}
+
+# ---- async generators ---------------------------------------------------------------------------------------------
+fn ask(this: Value, mode: Int, v: Value): Value {
+  let p = new_promise()
+  if this is Activation {
+    if this.start.template.how == 6 {
+      push(this.asked, new Asked { mode: mode, value: v, promise: p })
+      if this.state != 2 and this.asked.count == 1 { answer(this) }
+      return p;
+    }
+  }
+  reject_promise(p, error_said("TypeError: next method called on incompatible receiver {quietly(this)}"))
+  p
+}
+native AsyncGenerator.prototype.next(this, v) = ask(this, 0, v)
+native AsyncGenerator.prototype.return(this, v) = ask(this, 2, v)
+native AsyncGenerator.prototype.throw(this, v) = ask(this, 1, v)
+native AsyncIterator.prototype.@asyncIterator(this) = this
+fn first_asked(a: Activation): Asked { let q = item(a.asked, 0); if q is Asked { return q; } error "TypeError: no one asked an async generator (this is a mistake of the runtime)" }
+fn answered(a: Activation): Promise {
+  let q = first_asked(a)
+  for i in 1 .. a.asked.count { a.asked.items[i - 1] = a.asked.items[i] }
+  a.asked.count = a.asked.count - 1
+  q.promise
+}
+# The first who asked is served; and those after, while it takes no waiting.
+fn answer(a: Activation) {
+  while a.asked.count > 0 and a.state != 2 {
+    let q = first_asked(a)
+    if a.state == 0 and q.mode != 0 { a.state = 3 }
+    if a.state == 3 {
+      if q.mode == 0 { resolve_promise(answered(a), iterator_step(Undefined, true)) }
+      if q.mode == 1 { reject_promise(answered(a), q.value) }
+      if q.mode == 2 {
+        # What it returns may be waited for; no one else is served till then.
+        a.state = 2
+        let bad = false
+        let p = try promise_from(q.value) catch e { bad = true; let no = new_promise(); reject_promise(no, e); no }
+        if p is Promise { when_settled(p, new Reaction { good: new Bound { shape: function_shape, fields: array [Value; 0], more: none, dressed: true, target: native "hidden.returned", receiver: a, given: array [Value; 0] },
+          bad: new Bound { shape: function_shape, fields: array [Value; 0], more: none, dressed: true, target: native "hidden.not_returned", receiver: a, given: array [Value; 0] }, to: Undefined }) }
+      }
+    } else { run_async(a, q.mode, q.value) }
+  }
+}
+native hidden.returned(this, v) { if this is Activation { this.state = 3; resolve_promise(answered(this), iterator_step(v, true)); answer(this) } Undefined }
+native hidden.not_returned(this, v) { if this is Activation { this.state = 3; reject_promise(answered(this), v); answer(this) } Undefined }
+# It stopped or ended: where it only waits it is still running, to those who ask.
+fn gave(a: Activation, r: Value, bad: Truth) {
+  if a.state == 3 { if bad { reject_promise(answered(a), r) } else { resolve_promise(answered(a), iterator_step(r, true)) } } else {
+    if a.why == 0 { a.state = 2 } else { resolve_promise(answered(a), iterator_step(r, false)) }
+  }
+  if a.state != 2 { answer(a) }
+}
+op YieldAsync(v) | => yield_async(v)
+fn yield_async(v: Value): Value {
+  let a = running_now()
+  let ready = awaited(v)
+  a.why = 1
+  let r = stopped(a, ready)
+  if not (r is Unset) { return r; }
+  let last = awaited(a.sent)
+  a.sent = last
+  Unset
+}
+op YieldAllAsync(v) | => yield_all_async(v)
+fn yield_all_async(v: Value): Value {
+  let a = running_now()
+  let g = async_through(v)
+  let mode = 0
+  let sent: Value = Undefined
+  while true {
+    let r: Value = Undefined
+    if mode == 0 { r = call1(g.next, g.over, sent) } else {
+      let way = get_key(g.over, if mode == 1 { name "throw" } else { name "return" }, g.over)
+      if callable(way) { r = call1(way, g.over, sent) } else {
+        if mode == 2 { let last = awaited(sent); a.sent = last; return Unset; }
+        error "TypeError: The iterator does not provide a 'throw' method"
+      }
+    }
+    r = awaited(r)
+    if not (r is Object) { error "TypeError: Iterator result {quietly(r)} is not an object" }
+    let done = get_key(r, name "done", r)
+    let x = get_key(r, name "value", r)
+    if truth(done) { if mode == 2 { a.sent = x; return Unset; } return x; }
+    if g.at == 1 { x = awaited(x) }
+    a.why = 1
+    fiber_give(x)
+    mode = a.mode
+    sent = a.sent
+  }
+  Undefined
+}
+
+# ---- for await -------------------------------------------------------------------------------------------------------
+# `at` is 1 where it is an iterator that is not async, each of whose values is waited for.
+fn async_through(v: Value): Going {
+  if v is Undefined or v is Null { error "TypeError: {v} is not async iterable" }
+  let f = get_key(v, key_of_symbol(symbol_async_iterator), v)
+  let plain = 0
+  if f is Undefined or f is Null { f = get_key(v, key_of_symbol(symbol_iterator), v); plain = 1 }
+  if not callable(f) { error "TypeError: {quietly(v)} is not async iterable" }
+  let it = call0(f, v)
+  if not (it is Object) { error "TypeError: Result of the Symbol.asyncIterator method is not an object" }
+  let next = get_key(it, name "next", it)
+  new Going { over: it, next: next, at: plain, done: false }
+}
+op IterateAsync(v) | => async_through(v)
+op NextAsync(g) | g: Going => {
+  g.done = true
+  let first = call0(g.next, g.over)
+  let r = if g.at == 1 { first } else { awaited(first) }
+  if not (r is Object) { error "TypeError: Iterator result {quietly(r)} is not an object" }
+  let done = get_key(r, name "done", r)
+  let v: Value = Unset
+  if not truth(done) {
+    v = get_key(r, name "value", r)
+    if g.at == 1 { v = awaited(v) }
+    g.done = false
+  }
+  v
+}                 | error "TypeError: this is not gone through (this is a mistake of the compiler)"
+op CloseAsync(g) | g: Going => {
+  if not g.done {
+    g.done = true
+    let f = get_key(g.over, name "return", g.over)
+    if callable(f) { let r = call0(f, g.over); awaited(r) }
+  }
+  g
+}                 | error "TypeError: this is not gone through (this is a mistake of the compiler)"

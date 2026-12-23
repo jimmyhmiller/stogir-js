@@ -1,0 +1,1 @@
+function f([a, b], { x, y = 2 }, ...r) { return a + b * x + y + r.length; } let t = 0; for (let i = 0; i < 1500000; i++) { t += f([i, 1], { x: i }, 1, 2); let [p, q] = [t, i]; t = p + (q & 1); const o = { ...{ a: 1 }, b: i }; t += o.a; } console.log(t);

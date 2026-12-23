@@ -1,0 +1,1 @@
+let m = new Map(), t = 0; for (let i = 0; i < 20000000; i++) { let k = (i * 7919) % 5003; m.set(k, (m.get(k) || 0) + 1); } for (const [k, v] of m) t += k * v; let o = {}; for (let i = 0; i < 300000; i++) { let k = "k" + (i % 100); o[k] = (o[k] || 0) + i; } console.log(t, Object.keys(o).length, o.k7);

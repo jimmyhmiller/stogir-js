@@ -19,7 +19,7 @@ shape Scoped    = function(_...) | generator(_...) | async_function(_...) | asyn
 shape Var       = var(_...) | varstart(_...) | varleft(_...)
 shape Let       = let(_...) | class(_...) | letstart(_...) | letleft(_...)
 shape Const     = const(_...) | conststart(_...) | constleft(_...)
-shape Function  = function(_, _)
+shape Function  = function(_, _) | generator(_, _) | async_function(_, _) | async_generator(_, _)
 shape Bind      = bind(_)
 # What may have a name in it that it declares.
 shape Binding   = var(_...) | varstart(_...) | varleft(_...) | let(_...) | const(_...) | letstart(_...) | conststart(_...) | letleft(_...) | constleft(_...)
@@ -27,7 +27,9 @@ shape Binding   = var(_...) | varstart(_...) | varleft(_...) | let(_...) | const
                 | class(_...)
 # No node is one of these.
 shape Never     = nowhere()
-shape Arguments = name('arguments')
+shape Arguments = name('arguments') | newtarget(_)
+shape Named     = name('arguments')
+shape Hole      = hole(_)
 shape Rest      = rest(_)
 shape Args      = args(_...)
 shape This      = this(_...)
@@ -42,20 +44,35 @@ shape Written   = case(_, _)
 shape Otherwise = otherwise(_)
 shape Case      = case(_...) | otherwise(_...)
 shape Arms      = cases(_...) | case(_...) | otherwise(_...) | arm(_...)
+shape Class     = class(_...) | classvalue(_...)
 shape Extends   = heritage(_)
 shape Constructor = method(key('constructor'), _)
 shape Private   = private(_)
-shape Holder    = members(_...) | static(_...) | method(_...) | field(_...) | getter(_...) | setter(_...)
+shape Holder    = members(_...) | static(_...) | method(_...) | field(_...) | getter(_...) | setter(_...) | generator_method(_...) | async_method(_...) | async_generator_method(_...)
 shape Members   = members(_...)
 shape Field     = field(_...)
 shape Member    = method(_...) | getter(_...) | setter(_...) | generator_method(_...) | async_method(_...) | async_generator_method(_...) | static(_...) | static_block(_...)
 shape Literal   = array(_...) | object(_...)
 
 # ---- the program -------------------------------------------------------------------------------------------
+# The function that a text is of; and a program of a text, which gives the last value there is.
+eval program(textfunction(f)) = { return f }
+eval program(textlibrary(all...)) = scope { announce "(strict)" as strict loosely = value Undefined; announce "(library)" as library loosely = value Undefined; hoist(all...); lasting(all...) }
+# What such a program gives is the value of the last statement that has one, wherever in it that is: each puts it in "(value)".
+eval program(textprogram(all...)) = scope {
+  declare "this" = Loosely(value Undefined)
+  declare "(value)" = value Undefined
+  strictly(all...)
+  hoist(all...)
+  all...
+  return variable "(value)"
+}
+eval lasting(most..., expression(e)) = { most...; return e }
+eval lasting(all...)                 = { all...; return value Undefined }
 eval program(all...) = {
   natives n v { DefineNative(name n, v) }
   DefineRest()
-  scope { declare "this" = Object(); strictly(all...); hoist(all...); all...; return value Undefined }
+  scope { declare "this" = Object(); strictly(all...); hoist(all...); all...; DoRest(); return value Undefined }
 }
 # A program or a function that says so is strict, with all that is in it.
 eval strictly(all...) = {
@@ -81,14 +98,26 @@ eval declared_in(all...) = {
   for f in made { function_named(f) }
   for f in made { function_put(f) }
 }
-eval function_named(function(n, _)) = if declared n { } else { declare n = value Undefined }
-eval function_put(function(n, f))   = { let v = function_of(n, f); variable n = v }
-eval function(_, _)  = { }
+eval function_named(function(n, _))        = name_there(n)
+eval function_named(generator(n, _))       = name_there(n)
+eval function_named(async_function(n, _))  = name_there(n)
+eval function_named(async_generator(n, _)) = name_there(n)
+eval name_there(n)                         = if declared n { } else { declare n = value Undefined }
+eval function_put(function(n, f))        = { let v = function_of(n, f); variable n = v }
+eval function_put(generator(n, f))       = { let v = generator_of(n, f); variable n = v }
+eval function_put(async_function(n, f))  = { let v = async_of(n, f); variable n = v }
+eval function_put(async_generator(n, f)) = { let v = async_generator_of(n, f); variable n = v }
+eval function(_, _)        = { }
+eval generator(_, _)       = { }
+eval async_function(_, _)  = { }
+eval async_generator(_, _) = { }
 eval empty()         = { }
 eval empty(_)        = { }
 eval debugger(_...)  = { }
 eval block(all...)   = scope { declared_in(all...); all... }
-eval expression(e)   = e
+# What is done last has no value of its own.
+eval finish(f)       = if own "(value)" { let kept = variable "(value)"; f; variable "(value)" = kept } else { f }
+eval expression(e)   = if own "(value)" { variable "(value)" = e } else { e }
 
 # ---- functions ------------------------------------------------------------------------------------------------
 # One that has a use for all it is given is given that too, as an array.
@@ -101,73 +130,62 @@ eval measured(f) = {
 }
 eval counted(f) = { find simple... = Simple in f through Params; Takes(made, count(simple of Simple)) }
 eval function_of(n, f) = { let made = function_of_made(n, f); measured(f) }
-eval function_of_made(n, f) = {
-  find uses... = Arguments in f outside Functions
-  find rests... = Rest in f outside Scoped
-  if any uses { closure f of n as function_all with "this" taking "(all)" }
-  else { if any rests { closure f of n as function_all with "this" taking "(all)" } else { closure f of n as function with "this" } }
-}
-eval nameless(f) = { let made = nameless_made(f); measured(f) }
-eval nameless_made(f) = {
-  find uses... = Arguments in f outside Functions
-  find rests... = Rest in f outside Scoped
-  if any uses { closure f of "" as function_all with "this" taking "(all)" }
-  else { if any rests { closure f of "" as function_all with "this" taking "(all)" } else { closure f of "" as function with "this" } }
-}
+eval function_of_made(n, f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of n as function with "this" taking "(all)" if any uses or any rests }
+eval function_nameless(f) = { let made = function_nameless_made(f); measured(f) }
+eval function_nameless_made(f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of "" as function with "this" taking "(all)" if any uses or any rests }
 eval method_of(n, f) = { let made = method_of_made(n, f); measured(f) }
-eval method_of_made(n, f) = {
-  find uses... = Arguments in f outside Functions
-  find rests... = Rest in f outside Scoped
-  if any uses { closure f of n as method_all with "this" taking "(all)" }
-  else { if any rests { closure f of n as method_all with "this" taking "(all)" } else { closure f of n as method with "this" } }
-}
+eval method_of_made(n, f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of n as method with "this" taking "(all)" if any uses or any rests }
 eval method_nameless(f) = { let made = method_nameless_made(f); measured(f) }
-eval method_nameless_made(f) = {
-  find uses... = Arguments in f outside Functions
-  find rests... = Rest in f outside Scoped
-  if any uses { closure f of "" as method_all with "this" taking "(all)" }
-  else { if any rests { closure f of "" as method_all with "this" taking "(all)" } else { closure f of "" as method with "this" } }
-}
-eval arrow_of(f) = { let made = arrow_of_made(f); measured(f) }
-eval arrow_of_made(f) = {
-  find rests... = Rest in f outside Scoped
-  if any rests { closure f of "" as arrow_all with "(none)" taking "(rest)" } else { closure f of "" as arrow with "(none)" }
-}
+eval method_nameless_made(f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of "" as method with "this" taking "(all)" if any uses or any rests }
 eval constructor_of(n, f) = { let made = constructor_of_made(n, f); measured(f) }
-eval constructor_of_made(n, f) = {
-  find uses... = Arguments in f outside Functions
-  find rests... = Rest in f outside Scoped
-  if any uses { closure f of n as constructor_all with "this" taking "(all)" }
-  else { if any rests { closure f of n as constructor_all with "this" taking "(all)" } else { closure f of n as constructor with "this" } }
-}
+eval constructor_of_made(n, f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of n as constructor with "this" taking "(all)" if any uses or any rests in Class }
 eval extending_of(n, f) = { let made = extending_of_made(n, f); measured(f) }
-eval extending_of_made(n, f) = {
-  find uses... = Arguments in f outside Functions
-  find rests... = Rest in f outside Scoped
-  if any uses { closure f of n as derived_all with "(made)" taking "(all)" }
-  else { if any rests { closure f of n as derived_all with "(made)" taking "(all)" } else { closure f of n as derived with "(made)" } }
-}
+eval extending_of_made(n, f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of n as derived with "(made)" taking "(all)" if any uses or any rests in Class }
+eval generator_of(n, f) = { let made = generator_of_made(n, f); measured(f) }
+eval generator_of_made(n, f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of n as generator with "this" taking "(all)" if any uses or any rests }
+eval generator_nameless(f) = { let made = generator_nameless_made(f); measured(f) }
+eval generator_nameless_made(f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of "" as generator with "this" taking "(all)" if any uses or any rests }
+eval async_of(n, f) = { let made = async_of_made(n, f); measured(f) }
+eval async_of_made(n, f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of n as async with "this" taking "(all)" if any uses or any rests }
+eval async_nameless(f) = { let made = async_nameless_made(f); measured(f) }
+eval async_nameless_made(f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of "" as async with "this" taking "(all)" if any uses or any rests }
+eval async_generator_of(n, f) = { let made = async_generator_of_made(n, f); measured(f) }
+eval async_generator_of_made(n, f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of n as async_generator with "this" taking "(all)" if any uses or any rests }
+eval async_generator_nameless(f) = { let made = async_generator_nameless_made(f); measured(f) }
+eval async_generator_nameless_made(f) = { find uses... = Arguments in f outside Functions; find rests... = Rest in f outside Scoped; closure f of "" as async_generator with "this" taking "(all)" if any uses or any rests }
+eval arrow_of(f) = { let made = arrow_of_made(f); measured(f) }
+eval arrow_of_made(f) = { find rests... = Rest in f outside Scoped; closure f of "" as arrow with "(none)" taking "(rest)" if any rests }
+eval async_arrow_of(f) = { let made = async_arrow_of_made(f); measured(f) }
+eval async_arrow_of_made(f) = { find rests... = Rest in f outside Scoped; closure f of "" as async_arrow with "(none)" taking "(rest)" if any rests }
 eval code(ps, body) = {
-  if own "(all)" { declare "arguments" = ArgumentsOf(variable "(all)") }
+  if own "(all)" {
+    find said... = Named in ps outside Functions
+    if any said { declare "arguments" = ArgumentsOf(variable "(all)") } else {
+      find used... = Named in body outside Functions
+      if any used { declare "arguments" = ArgumentsOf(variable "(all)") }
+    }
+  }
   if doing derived { announce "this" loosely = value Unset }
-  if doing derived_all { announce "this" loosely = value Unset }
   ps
+  if doing generator { Stops() }
+  if doing async_generator { Stops() }
   if doing constructor { Fields(variable "(class)", variable "this") }
-  if doing constructor_all { Fields(variable "(class)", variable "this") }
-  find said... = Strict in body through Body
-  if any said { announce "(strict)" as strict loosely = value Undefined }
+  find strict... = Strict in body through Body
+  if any strict { announce "(strict)" as strict loosely = value Undefined }
   find uses... = This in body outside Functions
   if any uses {
-    if doing function { if kind "(strict)" strict { } else { variable "this" = Loosely(variable "this") } }
-    if doing function_all { if kind "(strict)" strict { } else { variable "this" = Loosely(variable "this") } }
+    if doing function { loose_this() }
+    if doing generator { loose_this() }
+    if doing async { loose_this() }
+    if doing async_generator { loose_this() }
   }
   body
   left()
 }
+eval loose_this() = { if kind "(strict)" strict { } else { variable "this" = Loosely(variable "this") } }
 # Out of the function with nothing: which from a constructor that extends another is what that made.
 eval left() = {
-  if doing derived { return ReadyThis(variable "this") }
-  else { if doing derived_all { return ReadyThis(variable "this") } else { return value Undefined } }
+  if doing derived { return ReadyThis(variable "this") } else { return value Undefined }
 }
 eval body(all...) = { hoist(all...); all... }
 eval gives(e)     = return e
@@ -191,29 +209,60 @@ eval parameter_put(rest(t)) = put(t)
 eval parameter_put(p)       = put(p)
 
 eval lambda(lambdaname(bind(n)), f) = scope { declare n then function_of(n, f); variable n }
-eval lambda(lambdaname(), f)        = nameless(f)
+eval lambda(lambdaname(), f)        = function_nameless(f)
 eval arrow(f)                       = arrow_of(f)
 eval return(_)                      = left()
-eval return(_, e)                   = return e
+eval return(_, e)                   = { if doing async_generator { return Await(e) } else { return e } }
 eval throw(e)                       = raise e
 
+# ---- functions that stop --------------------------------------------------------------------------------------------
+# Where one that stops is to go on by returning, that is done here, through whatever it is in.
+eval gone_on(_)                     = { if truth(Going(v)) { v } else { return Sent() } }
+eval yield(k)                       = {
+  if doing generator { let v = Yield(value Undefined); gone_on(k) }
+  else { if doing async_generator { let v = YieldAsync(value Undefined); gone_on(k) } else { refuse "yield is of a generator alone, at" at k; value Undefined } }
+}
+eval yield(k, e)                    = {
+  if doing generator { let v = Yield(e); gone_on(k) }
+  else { if doing async_generator { let v = YieldAsync(e); gone_on(k) } else { refuse "yield is of a generator alone, at" at k; value Undefined } }
+}
+eval yieldall(e)                    = {
+  if doing generator { let v = YieldAll(e); gone_on(e) }
+  else { if doing async_generator { let v = YieldAllAsync(e); gone_on(e) } else { refuse "yield is of a generator alone, at" at e; value Undefined } }
+}
+eval await(e)                       = {
+  if doing async { Await(e) } else { if doing async_arrow { Await(e) } else { if doing async_generator { Await(e) }
+  else { refuse "await is only valid in async functions and the top level bodies of modules, at" at e; value Undefined } } }
+}
+eval generator_lambda(lambdaname(bind(n)), f)       = scope { declare n then generator_of(n, f); variable n }
+eval generator_lambda(lambdaname(), f)              = generator_nameless(f)
+eval async_lambda(lambdaname(bind(n)), f)           = scope { declare n then async_of(n, f); variable n }
+eval async_lambda(lambdaname(), f)                  = async_nameless(f)
+eval async_generator_lambda(lambdaname(bind(n)), f) = scope { declare n then async_generator_of(n, f); variable n }
+eval async_generator_lambda(lambdaname(), f)        = async_generator_nameless(f)
+eval async_arrow(f)                                 = async_arrow_of(f)
+eval forawait(l, e, b) = {
+  let through_it = IterateAsync(e)
+  region "break" {
+    try {
+      loop {
+        let x = NextAsync(through_it)
+        break unless truth(Going(x))
+        region "continue" { scope { declared_in(l); left_put(l); b } }
+      }
+    } finally { CloseAsync(through_it) }
+  }
+}
+
 # ---- what is not there yet ----------------------------------------------------------------------------------------
-eval generator(n, _)               = { refuse "generators are not there yet at" at n; value Undefined }
-eval async_function(n, _)          = { refuse "async functions are not there yet at" at n; value Undefined }
-eval async_generator(n, _)         = { refuse "generators are not there yet at" at n; value Undefined }
-eval generator_lambda(_, f)        = { refuse "generators are not there yet at" at f; value Undefined }
-eval async_lambda(_, f)            = { refuse "async functions are not there yet at" at f; value Undefined }
-eval async_generator_lambda(_, f)  = { refuse "generators are not there yet at" at f; value Undefined }
-eval async_arrow(f)                = { refuse "async functions are not there yet at" at f; value Undefined }
-eval yield(k, _...)                = { refuse "generators are not there yet at" at k; value Undefined }
-eval yieldall(e)                   = { refuse "generators are not there yet at" at e; value Undefined }
-eval await(e)                      = { refuse "await is not there yet at" at e; value Undefined }
-eval forawait(_, e, _)             = { refuse "await is not there yet at" at e }
 eval withobject(k, _, _)                 = { refuse "with is not there yet at" at k }
-eval bigint(k)                     = { refuse "BigInts are not there yet at" at k; value Undefined }
-eval newtarget(k)                  = { refuse "new.target is not there yet at" at k; value Undefined }
+
+# ---- what is written to, `o`, by a program that is strict or not: `x`, at the name, or at `spot` --------------------------
+eval field_is(n) = { if kind "(strict)" strict { SetField(o, name n, x, 1) } else { SetField(o, name n, x, 0) } }
+eval index_is(_) = { if kind "(strict)" strict { SetIndex(o, spot, x, 1) } else { SetIndex(o, spot, x, 0) } }
 
 # ---- names -------------------------------------------------------------------------------------------------------------
+eval newtarget(_) = NewTarget(variable "(all)" else value Undefined)
 eval name(n) = { if early n { Ready(variable n, name n) } else { variable n else GetGlobal(name n) } }
 eval this(_) = { if early "this" { ReadyThis(variable "this") } else { variable "this" } }
 # `x` is put where a name says.
@@ -240,8 +289,12 @@ eval let_of(declarator(bind(n)))    = define n = value Undefined
 eval let_of(declarator(bind(n), v)) = { let x = value_named(n, v); define n = x }
 eval let_of(declarator(t, v))       = { let x = v; put(t) }
 # A function that has no name has that of what it is put in.
-eval value_named(n, lambda(lambdaname(), f))              = { let f1 = nameless(f); Named(f1, constant text_of_name(n)) }
+eval value_named(n, lambda(lambdaname(), f))              = { let f1 = function_nameless(f); Named(f1, constant text_of_name(n)) }
 eval value_named(n, arrow(f))                             = { let f1 = arrow_of(f); Named(f1, constant text_of_name(n)) }
+eval value_named(n, async_arrow(f))                       = { let f1 = async_arrow_of(f); Named(f1, constant text_of_name(n)) }
+eval value_named(n, generator_lambda(lambdaname(), f))    = { let f1 = generator_nameless(f); Named(f1, constant text_of_name(n)) }
+eval value_named(n, async_lambda(lambdaname(), f))        = { let f1 = async_nameless(f); Named(f1, constant text_of_name(n)) }
+eval value_named(n, async_generator_lambda(lambdaname(), f)) = { let f1 = async_generator_nameless(f); Named(f1, constant text_of_name(n)) }
 eval value_named(n, classvalue(lambdaname(), h, ms, u))   = class_of(n, h, ms, u)
 eval value_named(_, v)                                    = v
 
@@ -268,8 +321,8 @@ eval assign_put(assign(t, op('='), e))            = { let x = if truth(IsUndefin
 eval assign_put(array(ps...))                     = { let it = Iterate(x); for p in ps { assign_item(p) }; Close(it) }
 eval assign_put(object(ps..., spread(t)))         = { Something(x); let taken = Array(8); for p in ps { assign_taken(p) }; let x = Without(x, taken); assign_put(t) }
 eval assign_put(object(ps...))                    = { Something(x); for p in ps { assign_field(p) } }
-eval assign_put(chain(first, most..., get(n)))    = SetField(chain(first, most...), name n, x)
-eval assign_put(chain(first, most..., index(k)))  = SetIndex(chain(first, most...), k, x)
+eval assign_put(chain(first, most..., get(n)))    = { let o = chain(first, most...); field_is(n) }
+eval assign_put(chain(first, most..., index(k)))  = { let o = chain(first, most...); let spot = k; index_is(k) }
 eval assign_put(chain(first, most..., getprivate(n))) = SetPrivate(chain(first, most...), variable n, x)
 eval assign_put(t)                                = refuse "Invalid assignment target" at t
 eval assign_item(hole(_))    = NextOr(it)
@@ -388,8 +441,8 @@ eval arm_of(otherwise(b))   = b
 eval arm(all...)            = { all... }
 
 eval try(b, catch(parts...))             = try { b } catch e { let x = e; caught(parts...) }
-eval try(b, finally(f))                  = try { b } finally { f }
-eval try(b, catch(parts...), finally(f)) = try { try { b } catch e { let x = e; caught(parts...) } } finally { f }
+eval try(b, finally(f))                  = try { b } finally { finish(f) }
+eval try(b, catch(parts...), finally(f)) = try { try { b } catch e { let x = e; caught(parts...) } } finally { finish(f) }
 eval caught(b)    = b
 eval caught(t, b) = scope {
   find names... = Bind in t through Binding
@@ -437,30 +490,30 @@ eval power(a)             = a
 eval power(a, b)          = Power(a, b)
 eval not(a)               = Not(a)
 eval bitnot(a)            = BitNot(a)
-eval plus(a)              = Numeric(a)
+eval plus(a)              = Positive(a)
 eval negate(a)            = Negate(a)
 eval void(a)              = { a; value Undefined }
 eval typeof(name(n))      = { if early n { Typeof(Ready(variable n, name n)) } else { Typeof(variable n else MaybeGlobal(name n)) } }
 eval typeof(a)            = Typeof(a)
-eval delete(chain(first, most..., get(n)))   = Delete(chain(first, most...), constant text_of_name(n))
-eval delete(chain(first, most..., index(k))) = Delete(chain(first, most...), k)
+eval delete(chain(first, most..., get(n)))   = { let o = chain(first, most...); if kind "(strict)" strict { Delete(o, constant text_of_name(n), 1) } else { Delete(o, constant text_of_name(n), 0) } }
+eval delete(chain(first, most..., index(k))) = { let o = chain(first, most...); let spot = k; if kind "(strict)" strict { Delete(o, spot, 1) } else { Delete(o, spot, 0) } }
 eval delete(a)            = { a; true }
 
 # ---- assignment -------------------------------------------------------------------------------------------------------------------
 eval assign(a) = a
 eval assign(name(n), op('='), v)                       = { let x = value_named(n, v); name_put(n); x }
-eval assign(chain(first, most..., get(n)), op('='), v)   = SetField(chain(first, most...), name n, v)
-eval assign(chain(first, most..., index(k)), op('='), v) = SetIndex(chain(first, most...), k, v)
+eval assign(chain(first, most..., get(n)), op('='), v)   = { let o = chain(first, most...); let x = v; field_is(n) }
+eval assign(chain(first, most..., index(k)), op('='), v) = { let o = chain(first, most...); let spot = k; let x = v; index_is(k) }
 eval assign(chain(first, most..., getprivate(n)), op('='), v) = SetPrivate(chain(first, most...), variable n, v)
 eval assign(t: Literal, op('='), v)                    = { let x = v; assign_put(t); x }
 eval assign(t, op('='), _)                             = { refuse "Invalid left-hand side in assignment at" at t; value Undefined }
 eval assign(name(n), how: Short, v)                    = { let a = name(n); if truth(goes_on(how)) { let x = value_named(n, v); name_put(n); x } else { a } }
-eval assign(chain(first, most..., get(n)), how: Short, v)   = { let o = chain(first, most...); let a = GetField(o, name n); if truth(goes_on(how)) { SetField(o, name n, v) } else { a } }
-eval assign(chain(first, most..., index(k)), how: Short, v) = { let o = chain(first, most...); let spot = k; let a = GetIndex(o, spot); if truth(goes_on(how)) { SetIndex(o, spot, v) } else { a } }
+eval assign(chain(first, most..., get(n)), how: Short, v)   = { let o = chain(first, most...); let a = GetField(o, name n); if truth(goes_on(how)) { let x = v; field_is(n) } else { a } }
+eval assign(chain(first, most..., index(k)), how: Short, v) = { let o = chain(first, most...); let spot = k; let a = GetIndex(o, spot); if truth(goes_on(how)) { let x = v; index_is(k) } else { a } }
 eval assign(chain(first, most..., getprivate(n)), how: Short, v) = { let o = chain(first, most...); let a = GetPrivate(o, variable n); if truth(goes_on(how)) { SetPrivate(o, variable n, v) } else { a } }
 eval assign(name(n), how, v)                           = { let a = name(n); let b = v; let x = done(how); name_put(n); x }
-eval assign(chain(first, most..., get(n)), how, v)       = { let o = chain(first, most...); let a = GetField(o, name n); let b = v; SetField(o, name n, done(how)) }
-eval assign(chain(first, most..., index(k)), how, v)     = { let o = chain(first, most...); let spot = k; let a = GetIndex(o, spot); let b = v; SetIndex(o, spot, done(how)) }
+eval assign(chain(first, most..., get(n)), how, v)       = { let o = chain(first, most...); let a = GetField(o, name n); let b = v; let x = done(how); field_is(n) }
+eval assign(chain(first, most..., index(k)), how, v)     = { let o = chain(first, most...); let spot = k; let a = GetIndex(o, spot); let b = v; let x = done(how); index_is(k) }
 eval assign(chain(first, most..., getprivate(n)), how, v) = { let o = chain(first, most...); let a = GetPrivate(o, variable n); let b = v; SetPrivate(o, variable n, done(how)) }
 eval assign(t, _, _)                                   = { refuse "Invalid left-hand side in assignment at" at t; value Undefined }
 shape Short = op('&&=') | op('||=') | op('??=')
@@ -479,17 +532,17 @@ eval done(op('^='))  = BitXor(a, b)
 eval done(op('<<=')) = Left(a, b)
 eval done(op('>>=')) = Right(a, b)
 eval done(op('>>>=')) = RightUnsigned(a, b)
-eval done(op('++'))  = Add(a, constant 1)
-eval done(op('--'))  = Subtract(a, constant 1)
+eval done(op('++'))  = Increased(a)
+eval done(op('--'))  = Decreased(a)
 eval before(how, name(n))                          = { let a = Numeric(name(n)); let x = done(how); name_put(n); x }
-eval before(how, chain(first, most..., get(n)))      = { let o = chain(first, most...); let a = Numeric(GetField(o, name n)); SetField(o, name n, done(how)) }
-eval before(how, chain(first, most..., index(k)))    = { let o = chain(first, most...); let spot = k; let a = Numeric(GetIndex(o, spot)); SetIndex(o, spot, done(how)) }
+eval before(how, chain(first, most..., get(n)))      = { let o = chain(first, most...); let a = Numeric(GetField(o, name n)); let x = done(how); field_is(n) }
+eval before(how, chain(first, most..., index(k)))    = { let o = chain(first, most...); let spot = k; let a = Numeric(GetIndex(o, spot)); let x = done(how); index_is(k) }
 eval before(how, chain(first, most..., getprivate(n))) = { let o = chain(first, most...); let a = Numeric(GetPrivate(o, variable n)); SetPrivate(o, variable n, done(how)) }
 eval before(_, t)                                  = { refuse "Invalid left-hand side expression in prefix operation at" at t; value Undefined }
 eval after(e)                                      = e
 eval after(name(n), how)                           = { let a = Numeric(name(n)); let x = done(how); name_put(n); a }
-eval after(chain(first, most..., get(n)), how)       = { let o = chain(first, most...); let a = Numeric(GetField(o, name n)); SetField(o, name n, done(how)); a }
-eval after(chain(first, most..., index(k)), how)     = { let o = chain(first, most...); let spot = k; let a = Numeric(GetIndex(o, spot)); SetIndex(o, spot, done(how)); a }
+eval after(chain(first, most..., get(n)), how)       = { let o = chain(first, most...); let a = Numeric(GetField(o, name n)); let x = done(how); field_is(n); a }
+eval after(chain(first, most..., index(k)), how)     = { let o = chain(first, most...); let spot = k; let a = Numeric(GetIndex(o, spot)); let x = done(how); index_is(k); a }
 eval after(chain(first, most..., getprivate(n)), how)  = { let o = chain(first, most...); let a = Numeric(GetPrivate(o, variable n)); SetPrivate(o, variable n, done(how)); a }
 eval after(t, _)                                   = { refuse "Invalid left-hand side expression in postfix operation at" at t; value Undefined }
 
@@ -499,6 +552,17 @@ eval call_on(args(all...)) = {
   find spreads... = Spread in all... through Never
   if any spreads { CallAll(f, o, listed(all...)) } else { Call(f, o, all...) }
 }
+# `f` is called on `o` with the texts of a template, which are the same each time, and what is in its holes.
+eval tag_on(t) = { let texts = constant tag_strings(t); tagged_with(t) }
+eval tagged_with(template(all...)) = {
+  if truth(Untagged(texts)) { for e in all { tag_part(e) }; Tagged(texts) }
+  let strings = TagStrings(texts)
+  find holes... = Hole in all... through Never
+  Call(f, o, strings, holes...)
+}
+eval tag_part(chars(t)) = TagText(texts, constant raw_written(t), constant template_written(t))
+eval tag_part(hole(_))  = TagHole(texts)
+eval hole(e)            = e
 eval listed(all...) = { let made = Array(count(all of Element)); for e in all { listed_put(e) }; made }
 eval listed_put(spread(e)) = Spread(made, e)
 eval listed_put(e)         = Item(made, e)
@@ -513,19 +577,41 @@ eval constructed(args(all...)) = {
   find spreads... = Spread in all... through Never
   if any spreads { ConstructAll(parent, variable "(made)", listed(all...)) } else { Construct(parent, variable "(made)", all...) }
 }
-eval chain(super(k), get(n))          = GetSuper(variable "(home)", constant text_of_name(n), this(k))
+eval chain(super(k), get(n))          = GetSuperField(variable "(home)", name n, this(k))
 eval chain(super(k), index(e))        = GetSuper(variable "(home)", e, this(k))
-eval chain(super(k), get(n), all: Args)   = { let o = this(k); let f = GetSuper(variable "(home)", constant text_of_name(n), o); call_on(all) }
+eval chain(super(k), get(n), all: Args)   = { let o = this(k); let f = GetSuperField(variable "(home)", name n, o); call_on(all) }
 eval chain(super(k), index(e), all: Args) = { let o = this(k); let f = GetSuper(variable "(home)", e, o); call_on(all) }
 eval chain(e)                         = e
+# The operations of the engine that a part of the library is written with. No program has them.
+eval builtin(n, all) = { refuse "Unexpected token '%' at" at n unless kind "(library)" library; operated(n, all) }
+eval operated(builtinname('object'), args(v))              = AsObject(v)
+eval operated(builtinname('length'), args(o))              = Length(o)
+eval operated(builtinname('function'), args(f))            = Wanted(f)
+eval operated(builtinname('has'), args(o, i))              = In(i, o)
+eval operated(builtinname('call'), args(f, on, more...))   = Call(f, on, more...)
+eval operated(builtinname('array'), args())                = Array(0)
+eval operated(builtinname('like'), args(o, n))             = ArrayLike(o, n)
+eval operated(builtinname('put'), args(a, i, v))           = PutNew(a, i, v)
+eval operated(builtinname('push'), args(a, v))             = Item(a, v)
+eval operated(builtinname('lengthen'), args(a, n))         = Lengthen(a, n)
+eval operated(builtinname('flatten'), args(a, v))          = Flatten(a, v)
+eval operated(builtinname('found'), args(o, n))            = Present(o, n)
+eval operated(builtinname('sorted'), args(a))              = Sorted(a)
+eval operated(builtinname('back'), args(o, a, n, all))     = PutBack(o, a, n, all)
+eval operated(builtinname('empty'), args())                = NothingToReduce()
+eval operated(builtinname('comparator'), args(f))          = Comparator(f)
+eval operated(n, _)                                        = { refuse "there is no such operation at" at n; value Undefined }
 eval chain(first, most..., get(n), all: Args)        = { let o = chain(first, most...); let f = GetField(o, name n); call_on(all) }
 eval chain(first, most..., index(k), all: Args)      = { let o = chain(first, most...); let f = GetIndex(o, k); call_on(all) }
 eval chain(first, most..., getprivate(n), all: Args) = { let o = chain(first, most...); let f = GetPrivate(o, variable n); call_on(all) }
+eval chain(first, most..., get(n), tagged(t))        = { let o = chain(first, most...); let f = GetField(o, name n); tag_on(t) }
+eval chain(first, most..., index(k), tagged(t))      = { let o = chain(first, most...); let f = GetIndex(o, k); tag_on(t) }
+eval chain(first, most..., getprivate(n), tagged(t)) = { let o = chain(first, most...); let f = GetPrivate(o, variable n); tag_on(t) }
+eval chain(first, most..., tagged(t))       = { let f = chain(first, most...); let o = value Undefined; tag_on(t) }
 eval chain(first, most..., all: Args)       = { let f = chain(first, most...); let o = value Undefined; call_on(all) }
 eval chain(first, most..., get(n))          = GetField(chain(first, most...), name n)
 eval chain(first, most..., index(k))        = GetIndex(chain(first, most...), k)
 eval chain(first, most..., getprivate(n))   = GetPrivate(chain(first, most...), variable n)
-eval chain(first, most..., tagged(t))       = { refuse "tagged templates are not there yet at" at t; value Undefined }
 # From `?.` on, all of the rest is left out where what is before it is null. What a method is called on is
 # kept, where the call is what may be left out.
 eval chain(first, most..., get(n), optional(all: Args, rest...)) = scope {
@@ -566,6 +652,7 @@ eval made(e, args(all...)) = {
 }
 
 # ---- values -------------------------------------------------------------------------------------------------------------------------------
+eval bigint(t)        = constant bigint_written(t)
 eval number(t)        = constant number_written(t)
 eval hexadecimal(t)   = constant hexadecimal_written(t)
 eval octal(t)         = constant octal_written(t)
@@ -575,7 +662,7 @@ eval string(t)        = constant text_written(t)
 eval null(_)          = value Null
 eval true(_)          = true
 eval false(_)         = false
-eval regex(s, _)      = { refuse "regular expressions are not there yet at" at s; value Undefined }
+eval regex(t)         = Regexp(constant pattern_written(t))
 eval template()       = Empty()
 eval template(all...) = pieces(all...)
 eval pieces(chars(t))          = constant template_written(t)
@@ -599,7 +686,12 @@ eval object_put(method(k, f))         = { let spot = KeyOf(k); let f1 = method_n
 eval object_put(getter(k, f))         = { let spot = KeyOf(k); Getter(made, spot, method_of(k, f), 6) }
 eval object_put(setter(k, f))         = { let spot = KeyOf(k); Setter(made, spot, method_of(k, f), 6) }
 eval object_put(cover(n, _))          = refuse "Invalid shorthand property initializer at" at n
-eval object_put(p)                    = refuse "generators and async functions are not there yet at" at p
+eval object_put(generator_method(key(n), f)) = Field(made, name n, generator_of(n, f))
+eval object_put(generator_method(k, f))      = { let spot = KeyOf(k); let f1 = generator_nameless(f); FieldAt(made, spot, Named(f1, spot)) }
+eval object_put(async_method(key(n), f)) = Field(made, name n, async_of(n, f))
+eval object_put(async_method(k, f))      = { let spot = KeyOf(k); let f1 = async_nameless(f); FieldAt(made, spot, Named(f1, spot)) }
+eval object_put(async_generator_method(key(n), f)) = Field(made, name n, async_generator_of(n, f))
+eval object_put(async_generator_method(k, f))      = { let spot = KeyOf(k); let f1 = async_generator_nameless(f); FieldAt(made, spot, Named(f1, spot)) }
 eval key(n)      = constant text_of_name(n)
 eval computed(e) = e
 
@@ -636,8 +728,8 @@ eval class_of(n, h, ms, u) = scope {
 }
 eval extending_written(n, method(_, f))        = extending_of(n, f)
 eval constructor_written(n, method(_, f))      = constructor_of(n, f)
-eval constructor_unwritten(n, unwritten(f, _)) = closure f of n as constructor with "this"
-eval extending_unwritten(n, unwritten(_, f))   = closure f of n as derived_all with "(made)" taking "(all)"
+eval constructor_unwritten(n, unwritten(f, _)) = closure f of n as constructor with "this" in Class
+eval extending_unwritten(n, unwritten(_, f))   = closure f of n as derived_all with "(made)" taking "(all)" in Class
 eval passing(_) = {
   let parent = Parent(variable "(class)")
   let r = ConstructAll(parent, variable "(made)", variable "(all)")
@@ -658,11 +750,19 @@ eval static_member(m)                               = member(m)
 eval member(method(key('constructor'), _)) = { }
 eval member(method(private(p), f))  = AddPrivate(variable "(home)", variable p, method_of(p, f))
 eval member(method(key(n), f))      = Member(variable "(home)", name n, method_of(n, f))
-eval member(method(k, f))           = { let spot = KeyOf(k); MemberAt(variable "(home)", spot, method_nameless(f)) }
+eval member(method(k, f))           = { let spot = KeyOf(k); let f1 = method_nameless(f); MemberAt(variable "(home)", spot, Named(f1, spot)) }
 eval member(getter(private(p), f))  = Getter(variable "(home)", variable p, method_of(p, f), 4)
 eval member(setter(private(p), f))  = Setter(variable "(home)", variable p, method_of(p, f), 4)
 eval member(getter(k, f))           = { let spot = KeyOf(k); Getter(variable "(home)", spot, method_of(k, f), 4) }
 eval member(setter(k, f))           = { let spot = KeyOf(k); Setter(variable "(home)", spot, method_of(k, f), 4) }
 eval member(static(m))              = scope { declare "(home)" = variable "(class)"; declare "this" = variable "(class)"; static_member(m) }
 eval member(static_block(f))        = scope { declare "(home)" = variable "(class)"; let g = closure f of "" as method with "this"; Call(g, variable "(class)") }
-eval member(m)                      = refuse "generators and async functions are not there yet at" at m
+eval member(generator_method(private(p), f)) = AddPrivate(variable "(home)", variable p, generator_of(p, f))
+eval member(generator_method(key(n), f))     = Member(variable "(home)", name n, generator_of(n, f))
+eval member(generator_method(k, f))          = { let spot = KeyOf(k); let f1 = generator_nameless(f); MemberAt(variable "(home)", spot, Named(f1, spot)) }
+eval member(async_method(private(p), f)) = AddPrivate(variable "(home)", variable p, async_of(p, f))
+eval member(async_method(key(n), f))     = Member(variable "(home)", name n, async_of(n, f))
+eval member(async_method(k, f))          = { let spot = KeyOf(k); let f1 = async_nameless(f); MemberAt(variable "(home)", spot, Named(f1, spot)) }
+eval member(async_generator_method(private(p), f)) = AddPrivate(variable "(home)", variable p, async_generator_of(p, f))
+eval member(async_generator_method(key(n), f))     = Member(variable "(home)", name n, async_generator_of(n, f))
+eval member(async_generator_method(k, f))          = { let spot = KeyOf(k); let f1 = async_generator_nameless(f); MemberAt(variable "(home)", spot, Named(f1, spot)) }

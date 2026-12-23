@@ -1,0 +1,319 @@
+# Promises, what is done once the program has nothing more to do of itself, and timers.
+#
+# `state`: 0 it waits, 1 it has its value, 2 it failed with it. `waiting`: the Reactions there are to it. `heard`:
+# someone looks for its error. `settled`: it was resolved already, maybe with another promise it follows.
+object Promise is Object { var state: Int, var value: Value, var waiting: Array, var heard: Truth, var resolved: Truth }
+# What a promise that is settled has done: `good` or `bad` is called, or goes on (an Activation), or is
+# undefined; and `to` gets what that gives: a promise, or a Capability of one of another class.
+object Reaction { good: Value, bad: Value, to: Value }
+object Capability { var promise: Value, var resolve: Value, var reject: Value }
+# `how`: 0 a reaction, with `value`; 1 the same of one that failed; 2 `then` of an object is called, for a promise; 3 a function is called.
+object Job { how: Int, what: Value, value: Value, with: Value }
+object Timer is Object { number: Int, var due: Float, order: Int, every: Float, call: Value, given: Array, var live: Truth }
+# `now`: when the timers were last looked at, or the program began: how long one waits is counted from there.
+object Doing { jobs: Array, var first: Int, timers: Array, var made: Int, unheard: Array, var now: Float }
+kept doing_now: Doing = new Doing { jobs: new_array(16), first: 0, timers: new_array(4), made: 0, unheard: new_array(0), now: number_floor(seconds() * 1000.0) / 1000.0 }
+
+kept promise_prototype: Object = new_object(object_prototype)
+kept promise_shape: Shape = root(promise_prototype)
+kept timer_prototype: Object = new_object(object_prototype)
+kept timer_shape: Shape = root(timer_prototype)
+
+fn new_promise(): Promise = promise_shaped(promise_shape)
+fn promise_shaped(s: Shape): Promise = new Promise { shape: s, fields: array [Value; 0], more: none, state: 0, value: Undefined, waiting: new_array(0), heard: false, resolved: false }
+fn later(how: Int, what: Value, v: Value, with: Value) { push(doing_now.jobs, new Job { how: how, what: what, value: v, with: with }) }
+fn settle(p: Promise, state: Int, v: Value) {
+  let waiting = p.waiting
+  p.resolved = true
+  p.state = state
+  p.value = v
+  p.waiting = new_array(0)
+  if state == 2 and not p.heard { push(doing_now.unheard, p) }
+  for i in 0 .. waiting.count { later(state - 1, item(waiting, i), v, Undefined) }
+}
+fn when_settled(p: Promise, r: Reaction) {
+  p.heard = true
+  if p.state == 0 { push(p.waiting, r) } else { later(p.state - 1, r, p.value, Undefined) }
+}
+fn reject_promise(p: Promise, v: Value) { settle(p, 2, v) }
+fn resolve_promise(p: Promise, v: Value) {
+  p.resolved = true
+  if v == p { reject_promise(p, error_said("TypeError: Chaining cycle detected for promise #<Promise>")); return; }
+  if not (v is Object) { settle(p, 1, v); return; }
+  let bad = false
+  let f = try get_key(v, name "then", v) catch e { bad = true; e }
+  if bad { reject_promise(p, f); return; }
+  if callable(f) { later(2, v, f, p) } else { settle(p, 1, v) }
+}
+# A promise of the value, which is the value itself where it is one of the plain ones.
+fn promise_from(v: Value): Promise {
+  if v is Promise { let c = get_key(v, name "constructor", v); if c == native "Promise" { return v; } }
+  let p = new_promise()
+  resolve_promise(p, v)
+  p
+}
+fn bound_to(f: Value, this: Value): Value = new Bound { shape: function_shape, fields: array [Value; 0], more: none, dressed: false, target: f, receiver: this, given: array [Value; 0] }
+# The two functions that settle a promise, of which only the first call does anything.
+object Settling { of: Promise, var done: Truth }
+native hidden.resolve(this, v) { if this is Settling { if not this.done { this.done = true; resolve_promise(this.of, v) } } Undefined }
+native hidden.reject(this, v) { if this is Settling { if not this.done { this.done = true; reject_promise(this.of, v) } } Undefined }
+
+# ---- others' classes of promises ------------------------------------------------------------------------------
+native hidden.capability(this, resolve, reject) {
+  if this is Capability {
+    if not (this.resolve is Undefined) or not (this.reject is Undefined) { error "TypeError: Promise executor has already been invoked with non-undefined arguments" }
+    this.resolve = resolve
+    this.reject = reject
+  }
+  Undefined
+}
+# What a promise made by class `c` is, with how to settle it; one of our own is a Promise alone.
+fn capability(c: Value): Value {
+  if c == native "Promise" { return new_promise(); }
+  if not (c is Function) { error "TypeError: {quietly(c)} is not a constructor" }
+  let to = new Capability { promise: Undefined, resolve: Undefined, reject: Undefined }
+  let args = new_array(1)
+  push(args, bound_to(native "hidden.capability", to))
+  let p = make_with(c, args)
+  if not callable(to.resolve) or not callable(to.reject) { error "TypeError: Promise resolve or reject function is not callable" }
+  to.promise = p
+  to
+}
+fn promise_in(to: Value): Value = if to is Capability { to.promise } else { to }
+fn settle_with(to: Value, bad: Truth, v: Value) {
+  if to is Promise { if bad { reject_promise(to, v) } else { resolve_promise(to, v) } }
+  if to is Capability { call1(if bad { to.reject } else { to.resolve }, Undefined, v) }
+}
+fn species_of(o: Object, plain: Value): Value {
+  let c = get_key(o, name "constructor", o)
+  if c is Undefined or c == plain { return plain; }
+  if not (c is Object) { error "TypeError: The .constructor property is not an object" }
+  let s = get_key(c, key_of_symbol(symbol_species), c)
+  if s is Undefined or s is Null { plain } else { s }
+}
+
+# ---- what is done later --------------------------------------------------------------------------------------------
+fn react(r: Reaction, v: Value, bad: Truth) {
+  let f = if bad { r.bad } else { r.good }
+  if f is Activation { run_async(f, if bad { 1 } else { 0 }, v); return; }
+  if not callable(f) { settle_with(r.to, bad, v); return; }
+  let failed = false
+  let x = try call1(f, Undefined, v) catch e { failed = true; e }
+  settle_with(r.to, failed, x)
+}
+fn do_job(j: Job) {
+  let what = j.what
+  if j.how < 2 { if what is Reaction { react(what, j.value, j.how == 1) } return; }
+  if j.how == 3 { call0(what, Undefined); return; }
+  let p = j.with
+  if p is Promise {
+    let to = new Settling { of: p, done: false }
+    let good = bound_to(native "hidden.resolve", to)
+    let bad = bound_to(native "hidden.reject", to)
+    let failed = false
+    let e = try call2(j.value, what, good, bad) catch x { failed = true; x }
+    if failed and not to.done { to.done = true; reject_promise(p, e) }
+  }
+}
+fn do_jobs() {
+  let d = doing_now
+  while d.first < d.jobs.count {
+    let j = d.jobs.items[d.first]
+    d.jobs.items[d.first] = none
+    d.first = d.first + 1
+    if d.first == d.jobs.count { d.first = 0; d.jobs.count = 0 }
+    if j is Job { do_job(j) }
+  }
+  for i in 0 .. d.unheard.count {
+    let p = item(d.unheard, i)
+    if p is Promise { if not p.heard { d.unheard.count = 0; error p.value } }
+  }
+  d.unheard.count = 0
+}
+# The timer that is due first, taken out.
+fn next_timer(): Timer? {
+  let all = doing_now.timers
+  let at = -1
+  let best: Timer? = none
+  for i in 0 .. all.count {
+    let t = item(all, i)
+    if t is Timer {
+      let sooner = if best is Timer { t.due < best.due or (t.due == best.due and t.order < best.order) } else { true }
+      if sooner { best = t; at = i }
+    }
+  }
+  if at >= 0 { for i in at + 1 .. all.count { all.items[i - 1] = all.items[i] } all.count = all.count - 1; all.items[all.count] = none }
+  best
+}
+# All that is still to be done once the program is at its end.
+op DoRest() | => {
+  do_jobs()
+  let t = next_timer()
+  while t is Timer {
+    if t.live {
+      wait_seconds(t.due - seconds())
+      doing_now.now = number_floor(seconds() * 1000.0) / 1000.0
+      if t.every >= 0.0 { t.due = doing_now.now + t.every; push(doing_now.timers, t) } else { t.live = false }
+      call_with(t.call, t, t.given)
+      do_jobs()
+    }
+    t = next_timer()
+  }
+  Undefined
+}
+fn timer(f: Value, ms: Value, args: Words, skip: Int, again_after: Truth): Value {
+  if not callable(f) { error "TypeError: The \"callback\" argument must be of type function. Received {quietly(f)}" }
+  let x = number_of(ms)
+  let long = if x >= 1.0 and x < 2147483648.0 { number_floor(x) / 1000.0 } else { 0.001 }
+  let given = new_array(args.count)
+  for i in skip .. args.count { push(given, args[i]) }
+  let d = doing_now
+  d.made = d.made + 1
+  let t = new Timer { shape: timer_shape, fields: array [Value; 0], more: none, number: d.made, due: d.now + long, order: d.made, every: if again_after { long } else { -1.0 }, call: f, given: given, live: true }
+  push(d.timers, t)
+  t
+}
+native setTimeout(this, f, ms, args...) = timer(f, ms, args, 0, false)
+native setInterval(this, f, ms, args...) = timer(f, ms, args, 0, true)
+native setImmediate(this, f, args...) {
+  let t = timer(f, 1.0, args, 0, false)
+  if t is Timer { t.due = 0.0 }
+  t
+}
+fn stop_timer(v: Value): Value {
+  if v is Timer { v.live = false }
+  if v is Number { let all = doing_now.timers; for i in 0 .. all.count { let t = item(all, i); if t is Timer { if real(t.number) == v { t.live = false } } } }
+  Undefined
+}
+native clearTimeout(this, t) = stop_timer(t)
+native clearInterval(this, t) = stop_timer(t)
+native clearImmediate(this, t) = stop_timer(t)
+native Timeout.prototype.@toPrimitive(this) { if this is Timer { real(this.number) } else { Undefined } }
+native Timeout.prototype.ref(this) = this
+native Timeout.prototype.unref(this) = this
+native queueMicrotask(this, f) { if not callable(f) { error "TypeError: The \"callback\" argument must be of type function. Received {quietly(f)}" } later(3, f, Undefined, Undefined); Undefined }
+
+# ---- to the program ---------------------------------------------------------------------------------------------------
+native Promise(this, executor) { error "TypeError: Promise constructor cannot be invoked without 'new'" }
+native new:Promise(of, executor) {
+  if not callable(executor) { error "TypeError: Promise resolver {quietly(executor)} is not a function" }
+  let p = promise_shaped(root(prototype_from(of)))
+  let to = new Settling { of: p, done: false }
+  let good = bound_to(native "hidden.resolve", to)
+  let bad = bound_to(native "hidden.reject", to)
+  let failed = false
+  let e = try call2(executor, Undefined, good, bad) catch x { failed = true; x }
+  if failed and not to.done { to.done = true; reject_promise(p, e) }
+  p
+}
+native Promise.get:@species(this) = this
+fn promise_this(v: Value, n: Bytes): Promise { if v is Promise { return v; } error "TypeError: Method Promise.prototype.{n} called on incompatible receiver {quietly(v)}" }
+native Promise.prototype.then(this, good, bad) {
+  let p = promise_this(this, "then")
+  let c = species_of(p, native "Promise")
+  let to = capability(c)
+  when_settled(p, new Reaction { good: good, bad: bad, to: to })
+  promise_in(to)
+}
+fn then_of(p: Value, good: Value, bad: Value): Value {
+  let f = get_key(p, name "then", p)
+  if not callable(f) { error "TypeError: {quietly(p)}.then is not a function" }
+  call2(f, p, good, bad)
+}
+native Promise.prototype.catch(this, bad) = then_of(this, Undefined, bad)
+# What is given goes on past it, once what it gives is waited for.
+object Finally { call: Value, class: Value }
+native Promise.prototype.finally(this, f) {
+  if not (this is Object) { error "TypeError: Promise.prototype.finally called on a non-object" }
+  let c = species_of(this, native "Promise")
+  if not callable(f) { return then_of(this, f, f); }
+  let x = new Finally { call: f, class: c }
+  then_of(this, bound_to(native "hidden.finally_good", x), bound_to(native "hidden.finally_bad", x))
+}
+native hidden.finally_good(this, v) { if this is Finally { let r = call0(this.call, Undefined); let p = resolved_by(this.class, r); return then_of(p, bound_to(native "hidden.gives", v_box(v)), Undefined); } Undefined }
+native hidden.finally_bad(this, v) { if this is Finally { let r = call0(this.call, Undefined); let p = resolved_by(this.class, r); return then_of(p, bound_to(native "hidden.throws", v_box(v)), Undefined); } Undefined }
+fn v_box(v: Value): Value = new Cell { value: v }
+native hidden.gives(this) { if this is Cell { this.value } else { Undefined } }
+native hidden.throws(this) { if this is Cell { error this.value } Undefined }
+
+fn resolved_by(c: Value, v: Value): Value {
+  if v is Promise { let k = get_key(v, name "constructor", v); if k == c { return v; } }
+  let to = capability(c)
+  settle_with(to, false, v)
+  promise_in(to)
+}
+native Promise.resolve(this, v) { if not (this is Object) { error "TypeError: PromiseResolve called on non-object" } resolved_by(this, v) }
+native Promise.reject(this, v) { let to = capability(this); settle_with(to, true, v); promise_in(to) }
+native Promise.withResolvers(this) {
+  let o = plain_object()
+  let to = capability(this)
+  let p = promise_in(to)
+  let good: Value = Undefined
+  let bad: Value = Undefined
+  if to is Capability { good = to.resolve; bad = to.reject }
+  if to is Promise { let s = new Settling { of: to, done: false }; good = bound_to(native "hidden.resolve", s); bad = bound_to(native "hidden.reject", s) }
+  add_field(o, name "promise", p, 7)
+  add_field(o, name "resolve", good, 7)
+  add_field(o, name "reject", bad, 7)
+  o
+}
+# `how`: 0 all, 1 allSettled, 2 any. One's own place in what all of them give is in the Part.
+object Whole { how: Int, to: Value, values: Array, var left: Int }
+object Part { of: Whole, at: Int, bad: Truth, var done: Truth }
+native Promise.all(this, all) = together(this, all, 0)
+native Promise.allSettled(this, all) = together(this, all, 1)
+native Promise.any(this, all) = together(this, all, 2)
+native Promise.race(this, all) = together(this, all, 3)
+fn together(c: Value, all: Value, how: Int): Value {
+  let to = capability(c)
+  let failed = false
+  let e = try join_all(c, all, how, to) catch x { failed = true; x }
+  if failed { settle_with(to, true, e) }
+  promise_in(to)
+}
+fn join_all(c: Value, all: Value, how: Int, to: Value): Value {
+  let resolve = get_key(c, name "resolve", c)
+  if not callable(resolve) { error "TypeError: Promise resolve or reject function is not callable" }
+  let given = new_array(4)
+  spread_into(given, all)
+  let w = new Whole { how: how, to: to, values: new_array(given.count), left: given.count + 1 }
+  for i in 0 .. given.count { push(w.values, Undefined) }
+  let good: Value = Undefined
+  let bad: Value = Undefined
+  if to is Capability { good = to.resolve; bad = to.reject }
+  if to is Promise { let s = new Settling { of: to, done: false }; good = bound_to(native "hidden.resolve", s); bad = bound_to(native "hidden.reject", s) }
+  for i in 0 .. given.count {
+    let p = call1(resolve, c, item(given, i))
+    let one: Value = if how < 2 { bound_to(native "hidden.part", new Part { of: w, at: i, bad: false, done: false }) } else { good }
+    let other: Value = if how == 1 or how == 2 { bound_to(native "hidden.part", new Part { of: w, at: i, bad: true, done: false }) } else { bad }
+    then_of(p, one, other)
+  }
+  if how != 3 { one_less(w) }
+  Undefined
+}
+native hidden.part(this, v) {
+  if this is Part {
+    if this.done { return Undefined; }
+    this.done = true
+    let w = this.of
+    let x = v
+    if w.how == 1 {
+      let o = plain_object()
+      add_field(o, name "status", string_of(if this.bad { "rejected" } else { "fulfilled" }), 7)
+      add_field(o, if this.bad { name "reason" } else { name "value" }, v, 7)
+      x = o
+    }
+    w.values.items[this.at] = x
+    one_less(w)
+  }
+  Undefined
+}
+fn one_less(w: Whole) {
+  w.left = w.left - 1
+  if w.left > 0 { return; }
+  if w.how == 2 {
+    let e = new_error(error_sort_of(name "AggregateError"), string_of("All promises were rejected"))
+    define_key(e, name "errors", w.values, 5)
+    settle_with(w.to, true, e)
+  } else { settle_with(w.to, false, w.values) }
+}

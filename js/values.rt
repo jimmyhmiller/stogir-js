@@ -20,11 +20,13 @@ object Key      { text: String, hash: Int, index: Int, symbol: Symbol?, var guar
 object Object   { var shape: Shape, var fields: [Value], var more: More? }
 # `root`: the shape of objects that have this one for their prototype and no fields. `numbers`: what
 # is found by a whole number, but in arrays. `state`: 0, or 1 where nothing is added to it, 2 where
-# nothing is taken away either, 3 where nothing changes.
-object More     { var root: Shape?, var numbers: Hash?, var state: Int }
+# nothing is taken away either, 3 where nothing changes. `maker`: the function whose `new` makes objects of this prototype.
+object More     { var root: Shape?, var numbers: Hash?, var state: Int, var maker: Value }
 object Listed is Object { var items: [Value?], var count: Int }
 object Array is Listed {}
 object Arguments is Listed {}
+# All that a function is called with by `new`, and of what (`new.target`).
+object Given is Listed { of: Value }
 # `how`: see functions, below. `initial`: the shape of what `new` makes with it, once that is asked
 # for. `dressed`: it has its own `name`, `length` and `prototype`, which it gets when they are.
 object Function is Object { var dressed: Truth }
@@ -41,8 +43,9 @@ object Accessor { var getter: Value, var setter: Value }
 object Cell     { var value: Value }
 # What a function of the program is, made once. `all`: it is given an array of all it is called with
 # first. `how`: 0 a function, 1 one that makes no objects (an arrow, a method), 2 the constructor of
-# a class, 3 that of one that extends another.
-object Template { name: Key?, var takes: Int, arity: Int, all: Truth, how: Int, code: Code }
+# a class, 3 that of one that extends another; 4 a generator, 5 an async function, 6 both (coroutines.rt).
+# `source`: the whole text it is written in, where it is from `from` to `to`.
+object Template { name: Key?, var takes: Int, arity: Int, all: Truth, how: Int, code: Code, source: Bytes, from: Int, to: Int }
 
 # From values to values, in the order they were put there: `table` has places in the others, from 1.
 object Hash     { var keys: [Value?], var values: [Value], var table: [Int], var count: Int, var live: Int }
@@ -71,7 +74,7 @@ kept function_shape: Shape = opaque_root(function_prototype)
 kept error_shape: Shape = root(error_prototype)
 kept iterating_shape: Shape = root(array_iterator_prototype)
 
-truth(v) = not (v is Undefined or v is Null or v is False or (v is Number and (v == 0.0 or v != v)) or (v is String and v.units == 0))
+truth(v) = not (v is Undefined or v is Null or v is False or (v is Number and (v == 0.0 or v != v)) or (v is String and v.units == 0) or (v is BigInt and v.count == 0))
 
 fn bare_object(s: Shape): Object = new Object { shape: s, fields: array [Value; 0], more: none }
 fn new_object(prototype: Object): Object = bare_object(root(prototype))
@@ -88,25 +91,36 @@ fn array_of(args: Words): Array {
   a.count = args.count
   a
 }
+fn given_of(args: Words, o: Value): Given {
+  let a = new Given { shape: array_shape, fields: array [Value; 0], more: none, items: array [Value?; args.count], count: args.count, of: target_of(o) }
+  for i in 0 .. args.count { a.items[i] = args[i] }
+  a
+}
 fn pair_of(a: Value, b: Value): Array { let p = new_array(2); push(p, a); push(p, b); p }
 
 # ---- what the engine makes of the program's functions (engine/meaning.coil) ------------------------
 enters(c: Closure) = c.template.code
-functions(c: Code, n: Key?, arity: Int, kind: Key): Template {
+functions(c: Code, n: Key?, arity: Int, kind: Key, source: Bytes, from: Int, to: Int): Template {
   let how = 1
   if kind == name "function" or kind == name "function_all" { how = 0 }
   if kind == name "constructor" or kind == name "constructor_all" { how = 2 }
   if kind == name "derived" or kind == name "derived_all" { how = 3 }
-  let all = kind == name "function_all" or kind == name "arrow_all" or kind == name "method_all" or kind == name "constructor_all" or kind == name "derived_all"
+  if kind == name "generator" or kind == name "generator_all" { how = 4 }
+  if kind == name "async" or kind == name "async_all" or kind == name "async_arrow" or kind == name "async_arrow_all" { how = 5 }
+  if kind == name "async_generator" or kind == name "async_generator_all" { how = 6 }
+  let long = kind.text.bytes.length
+  let all = if long > 4 { matches_at(kind.text.bytes, long - 4, "_all") } else { false }
   let called = n
   if n is Key { if n.text.units == 0 { called = none } }
-  let count = if all { arity - 1 } else { arity }
-  new Template { name: called, takes: count, arity: count, all: all, how: how, code: c }
+  # A text compiled as the program runs is given one thing more, which is nothing here.
+  let count = if kind == name "chunk" { 1 } else { if all { arity - 1 } else { arity } }
+  new Template { name: called, takes: count, arity: count, all: all, how: how, code: c, source: source, from: from, to: to }
 }
 natives(n: Key, arity: Int, code: NativeCode): Native =
   new Native { shape: function_shape, fields: array [Value; 0], more: none, dressed: false, name: n, arity: arity, code: code, makes: none }
 
 op Closure(const template: Template, const cells: Int)
+  | per how = template.how, how > 3 => new Closure { shape: stopping_shape(how), fields: array [Value; 0], more: none, dressed: false, template: template, cells: array [Cell; cells], initial: none, room: 0, fields_made: Undefined }
   | => new Closure { shape: function_shape, fields: array [Value; 0], more: none, dressed: false, template: template, cells: array [Cell; cells], initial: none, room: 0, fields_made: Undefined }
 # How many it says that it takes, where that is fewer than it has names for.
 op Takes(f, const n: Int) | f: Closure => { f.template.takes = n; f }

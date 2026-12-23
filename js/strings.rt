@@ -333,7 +333,9 @@ fn write_escape(out: Text, t: Bytes, i: Int): Int {
   write(out, cut(t, i, i + long))
   i + long
 }
-fn text_of_name(t: Bytes): String = name(t).text
+fn text_of_name(t: Bytes): String { let w = name_written(t); name(w).text }
+# A name, some of which may be written by its number.
+fn name_written(t: Bytes): Bytes { let s = text_written(t); s.bytes }
 # Between backquotes a line ends in one way.
 fn template_written(t: Bytes): String {
   if find_byte(t, 13, 0) < 0 { return text_written(t); }

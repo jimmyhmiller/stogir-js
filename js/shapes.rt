@@ -25,7 +25,7 @@ fn root(proto: Object?): Shape {
   m.root
 }
 fn more_of(o: Object): More {
-  if o.more is none { o.more = new More { root: none, numbers: none, state: 0, maker: Undefined } }
+  if o.more is none { o.more = new More { root: none, numbers: none, state: 0, maker: Undefined, length_held: false } }
   o.more
 }
 

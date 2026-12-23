@@ -50,6 +50,7 @@ fn place_said(v: Value, n: Int, other: Int): Int {
   if x > real(n) { n } else { whole(x) }
 }
 fn has_at(o: Object, i: Int): Truth {
+  if i > 4294967294 { return has_key(o, key_of(real(i))); }
   let at: Object? = o
   while at is Object {
     if not (own_at(at, i) is none) { return true; }
@@ -58,6 +59,19 @@ fn has_at(o: Object, i: Int): Truth {
   }
   false
 }
+# Whether where an array has nothing there is nothing else either, from what it has its properties from.
+fn holes_are_empty(): Truth { not has_numbers(array_prototype) and not has_numbers(object_prototype) }
+fn has_numbers(o: Object): Truth { if o.more is More { return o.more.numbers is Hash; } false }
+# A property that is made, as an item of what a function gives: an error where it can not be.
+fn make_item(o: Object, i: Int, v: Value) {
+  if o is Array { if o.more is none and i <= o.count { if i == o.count { push(o, v) } else { o.items[i] = v } return; } }
+  let d = plain_object()
+  set_named(d, name "value", v); set_named(d, name "writable", True); set_named(d, name "enumerable", True); set_named(d, name "configurable", True)
+  define_described(o, key_of(real(i)), d)
+}
+fn take_away(o: Object, i: Int) { if not delete_key(o, key_of(real(i))) { error "TypeError: Cannot delete property '{i}' of {if o is Array { "[object Array]" } else { "#<Object>" }}" } }
+# Arrays are not made longer than a number counts.
+fn no_longer_than(n: Int, more: Int) { if n > 9007199254740991 - more { error "TypeError: Pushing {more} elements on an array-like of length {n} is disallowed by ECMA-262" } }
 fn plain_items(a: Value): Truth { if a is Array { return a.more is none; } false }
 fn put_length(o: Object, n: Int) { set_key(o, name "length", real(n)) }
 
@@ -75,6 +89,7 @@ fn pushed(this: Value, args: Words): Value {
   if this is Array { if this.more is none { for i in 0 .. args.count { push(this, args[i]) } return real(this.count); } }
   let o = object_of(this)
   let n = length_of(o)
+  no_longer_than(n, args.count)
   for i in 0 .. args.count { set_at(o, n + i, args[i]) }
   put_length(o, n + args.count)
   real(n + args.count)
@@ -90,20 +105,13 @@ native Array.prototype.pop(this) {
 }
 fn popped(this: Value): Value {
   if this is Array {
-    if this.more is none {
-      if this.count == 0 { return Undefined; }
-      let n = this.count - 1
-      let v = item(this, n)
-      this.items[n] = none
-      this.count = n
-      return v;
-    }
+    if this.more is none and this.count == 0 { return Undefined; }
   }
   let o = object_of(this)
   let n = length_of(o)
   if n == 0 { put_length(o, 0); return Undefined; }
   let v = get_at(o, n - 1, o)
-  delete_key(o, key_of(real(n - 1)))
+  take_away(o, n - 1)
   put_length(o, n - 1)
   v
 }
@@ -114,7 +122,7 @@ native Array.prototype.shift(this) {
   let v = get_at(o, 0, o)
   move_items(o, 1, 0, n - 1)
   if o is Array { if o.more is none { o.items[n - 1] = none; o.count = n - 1; return v; } }
-  delete_key(o, key_of(real(n - 1)))
+  take_away(o, n - 1)
   put_length(o, n - 1)
   v
 }
@@ -122,6 +130,7 @@ native Array.prototype.unshift(this, args...) {
   let o = object_of(this)
   let n = length_of(o)
   if args.count > 0 {
+    no_longer_than(n, args.count)
     if o is Array { set_length(o, real(n + args.count)) }
     move_items(o, 0, args.count, n)
     for i in 0 .. args.count { set_at(o, i, args[i]) }
@@ -132,7 +141,7 @@ native Array.prototype.unshift(this, args...) {
 # `count` items from place `from` go to place `to`; what is not there is not there either after.
 fn move_items(o: Object, from: Int, to: Int, count: Int) {
   if o is Array {
-    if o.more is none {
+    if o.more is none and from + count <= o.count and to + count <= o.count and holes_are_empty() {
       if to < from { for i in 0 .. count { o.items[to + i] = o.items[from + i] } } else { let i = count; while i > 0 { i = i - 1; o.items[to + i] = o.items[from + i] } }
       return;
     }
@@ -140,7 +149,7 @@ fn move_items(o: Object, from: Int, to: Int, count: Int) {
   if to < from { for i in 0 .. count { move_item(o, from + i, to + i) } } else { let i = count; while i > 0 { i = i - 1; move_item(o, from + i, to + i) } }
 }
 fn move_item(o: Object, from: Int, to: Int) {
-  if has_at(o, from) { let v = get_at(o, from, o); set_at(o, to, v) } else { delete_key(o, key_of(real(to))) }
+  if has_at(o, from) { let v = get_at(o, from, o); set_at(o, to, v) } else { take_away(o, to) }
 }
 native Array.prototype.slice(this, from, to) {
   let o = object_of(this)
@@ -153,30 +162,31 @@ native Array.prototype.slice(this, from, to) {
 # `count` items of `o` from the one at `start`, in an array of the kind `o` is.
 fn part_of(o: Object, start: Int, count: Int): Value {
   let out = array_like(o, real(count))
-  if o is Array { if out is Array { if o.more is none and out.more is none and out.count == 0 and start + count <= o.count and out.items.room >= count {
+  if o is Array { if out is Array { if o.more is none and out.more is none and out.count == 0 and start + count <= o.count and out.items.room >= count and holes_are_empty() {
     for i in 0 .. count { out.items[i] = o.items[start + i] }
     out.count = count
     return out;
   } } }
   if out is Object {
-    for i in 0 .. count { if has_at(o, start + i) { let v = get_at(o, start + i, o); define_key(out, key_of(real(i)), v, 7) } }
+    for i in 0 .. count { if has_at(o, start + i) { let v = get_at(o, start + i, o); make_item(out, i, v) } }
     put_length(out, count)
   }
   out
 }
-native Array.prototype.splice(this, from, removed, args...) {
+native Array.prototype.splice(this, said...) {
   let o = object_of(this)
   let n = length_of(o)
-  let start = place_said(from, n, 0)
-  let gone = n - start
-  if from is Undefined and removed is Undefined and args.count == 0 { gone = 0 }
-  if not (removed is Undefined) { let x = whole_of(removed); gone = if x < 0.0 { 0 } else { if x > real(n - start) { n - start } else { whole(x) } } }
+  let start = if said.count > 0 { place_said(said[0], n, 0) } else { 0 }
+  let gone = if said.count == 0 { 0 } else { n - start }
+  if said.count > 1 { let x = whole_of(said[1]); gone = if x < 0.0 { 0 } else { if x > real(n - start) { n - start } else { whole(x) } } }
+  let more = if said.count > 2 { said.count - 2 } else { 0 }
+  no_longer_than(n - gone, more)
   let out = part_of(o, start, gone)
-  let end = n - gone + args.count
-  if args.count > gone { if o is Array { set_length(o, real(end)) } }
-  if args.count != gone { move_items(o, start + gone, start + args.count, n - start - gone) }
-  for i in 0 .. args.count { set_at(o, start + i, args[i]) }
-  if end < n and not (o is Array) { for i in end .. n { delete_key(o, key_of(real(i))) } }
+  let end = n - gone + more
+  if more > gone { if o is Array { set_length(o, real(end)) } }
+  if more != gone { move_items(o, start + gone, start + more, n - start - gone) }
+  for i in 0 .. more { set_at(o, start + i, said[i + 2]) }
+  if end < n and not (o is Array) { let i = n; while i > end { i = i - 1; take_away(o, i) } }
   put_length(o, end)
   out
 }
@@ -192,7 +202,7 @@ native Array.prototype.concat(this, args...) {
   add_items(all, o)
   for i in 0 .. args.count { add_items(all, args[i]) }
   if out is Object {
-    for i in 0 .. all.count { let v = own_at(all, i); if not (v is none) { define_key(out, key_of(real(i)), v, 7) } }
+    for i in 0 .. all.count { let v = own_at(all, i); if not (v is none) { make_item(out, i, v) } }
     put_length(out, all.count)
   }
   out
@@ -206,12 +216,13 @@ fn add_items(out: Array, v: Value) {
   if not (v is Array) {
     let n = length_of(v)
     let from = out.count
+    no_longer_than(n, from)
     for i in 0 .. n { if has_at(v, i) { let x = get_at(v, i, v); if out.count < from + i { set_far_count(out, from + i) } push(out, x) } }
     if out.count < from + n { set_far_count(out, from + n) }
     return;
   }
   if v is Array {
-    for i in 0 .. v.count { if v.items[i] is none and v.more is none { set_far_count(out, out.count + 1) } else { let x = get_at(v, i, v); push(out, x) } }
+    for i in 0 .. v.count { if not has_at(v, i) { set_far_count(out, out.count + 1) } else { let x = get_at(v, i, v); push(out, x) } }
     return;
   }
   push(out, v)
@@ -292,19 +303,29 @@ fn swap_items(o: Object, i: Int, j: Int) {
 native Array.prototype.indexOf(this, v, from) {
   let o = object_of(this)
   let n = length_of(o)
+  if n == 0 { return -1.0; }
   let start = place_said(from, n, 0)
   for i in start .. n { if has_at(o, i) { let x = get_at(o, i, o); if strictly_equal(x, v) { return real(i); } } }
   -1.0
 }
-native Array.prototype.lastIndexOf(this, v) {
+native Array.prototype.lastIndexOf(this, args...) {
   let o = object_of(this)
   let i = length_of(o)
+  if i == 0 { return -1.0; }
+  if args.count > 1 {
+    let x = whole_of(args[1])
+    if x < 0.0 { x = x + real(i) }
+    if x < 0.0 { return -1.0; }
+    if x < real(i) { i = whole(x) + 1 }
+  }
+  let v: Value = if args.count > 0 { args[0] } else { Undefined }
   while i > 0 { i = i - 1; if has_at(o, i) { let x = get_at(o, i, o); if strictly_equal(x, v) { return real(i); } } }
   -1.0
 }
 native Array.prototype.includes(this, v, from) {
   let o = object_of(this)
   let n = length_of(o)
+  if n == 0 { return False; }
   let start = place_said(from, n, 0)
   for i in start .. n { let x = get_at(o, i, o); if same_value_zero(x, v) { return True; } }
   False
@@ -343,10 +364,10 @@ native Array.prototype.flat(this, depth) {
   let n = length_of(o)
   let d = if depth is Undefined { 1.0 } else { whole_of(depth) }
   let out = array_like(o, 0.0)
-  if out is Array { flattened_into(out, o, n, d); return out; }
+  if out is Array { if out.more is none { flattened_into(out, o, n, d); return out; } }
   let all = new_array(4)
   flattened_into(all, o, n, d)
-  if out is Object { for i in 0 .. all.count { let v = item(all, i); define_key(out, key_of(real(i)), v, 7) } }
+  if out is Object { for i in 0 .. all.count { let v = item(all, i); make_item(out, i, v) } }
   out
 }
 native Array.prototype.copyWithin(this, to, from, end) {
@@ -364,18 +385,30 @@ native Array.prototype.values(this) = iterating(object_of(this), 0)
 native Array.prototype.entries(this) = iterating(object_of(this), 2)
 
 # ---- in order ----------------------------------------------------------------------------------------------
-native Array.prototype.toReversed(this) { let a = listed_copy(this); let out = new_array(a.count); for i in 0 .. a.count { push(out, item(a, a.count - 1 - i)) } out }
+native Array.prototype.toReversed(this) {
+  let o = object_of(this)
+  let n = length_of(o)
+  if n > 4294967295 { error "RangeError: Invalid array length" }
+  let out = new_array(n)
+  let i = n
+  while i > 0 { i = i - 1; let v = get_at(o, i, o); push(out, v) }
+  out
+}
 native Array.prototype.with(this, i, v) {
-  let a = listed_copy(this)
+  let o = object_of(this)
+  let n = length_of(o)
   let x = whole_of(i)
-  let y = if x < 0.0 { x + real(a.count) } else { x }
-  if y < 0.0 or y >= real(a.count) { error "RangeError: Invalid index : {number_bytes(x)}" }
-  a.items[whole(y)] = v
-  a
+  let y = if x < 0.0 { x + real(n) } else { x }
+  if y < 0.0 or y >= real(n) { error "RangeError: Invalid index : {number_bytes(x)}" }
+  if n > 4294967295 { error "RangeError: Invalid array length" }
+  let out = new_array(n)
+  for j in 0 .. n { if real(j) == y { push(out, v) } else { let w = get_at(o, j, o); push(out, w) } }
+  out
 }
 fn listed_copy(v: Value): Array {
   let o = object_of(v)
   let n = length_of(o)
+  if n > 4294967295 { error "RangeError: Invalid array length" }
   let a = new_array(n)
   for i in 0 .. n { let x = get_at(o, i, o); push(a, x) }
   a
@@ -477,7 +510,7 @@ fn array_of_length(n: Float): Array {
 # An item that is new, as what is defined and not as what is set.
 op PutNew(a, i, v)
   | a: Array, i: Number, at = whole(i), at == a.count, a.more is none, at < a.items.room => { a.items[at] = v; a.count = at + 1; v }
-  | a: Object => { let k = key_of(i); define_key(a, k, v, 7); v }
+  | a: Object, i: Number => { make_item(a, whole(i), v); v }
   | error "TypeError: only an object is put into (this is a mistake of the library)"
 op Lengthen(a, n)
   | a: Array, n: Number, real(a.count) == n => a
@@ -489,7 +522,10 @@ op Flatten(a, v) | a: Array => { if v is Object { if is_array(v) { flattened_int
 op Present(o, long) | o: Object, long: Number => {
   let n = whole(long)
   let all = new_array(n)
-  for i in 0 .. n { if has_at(o, i) { let v = get_at(o, i, o); if not (v is Undefined) { push(all, v) } } }
+  let missing = 0
+  for i in 0 .. n { if has_at(o, i) { let v = get_at(o, i, o); if v is Undefined { missing = missing + 1 } else { push(all, v) } } }
+  # Those that are undefined are last, whatever they are put in order by.
+  for i in 0 .. missing { push(all, Undefined) }
   all
 }             | error "TypeError: only an object has items (this is a mistake of the library)"
 op Sorted(a) | a: Array => { sort_items(a, Undefined); a }
@@ -500,6 +536,6 @@ op PutBack(o, a, n, all) | o: Object, a: Array, n: Number, all: Number => {
   for i in 0 .. a.count { set_at(o, i, item(a, i)) }
   let end = a.count + whole(n)
   for i in a.count .. end { set_at(o, i, Undefined) }
-  for i in end .. long { delete_key(o, key_of(real(i))) }
+  for i in end .. long { if has_at(o, i) { take_away(o, i) } }
   o
 }                   | error "TypeError: only an object has items (this is a mistake of the library)"

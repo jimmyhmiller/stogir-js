@@ -68,6 +68,7 @@ fn said_length(n: String, written: Int): Int {
   written
 }
 fn state_of(o: Object): Int = if o.more is More { o.more.state } else { 0 }
+fn is_length_held(o: Object): Truth { if o.more is More { return o.more.length_held or o.more.state == 3; } false }
 
 # One more property, that the object has not got.
 fn add_field(o: Object, k: Key, v: Value, flags: Int) {
@@ -119,6 +120,7 @@ fn get_key(from: Value, k: Key, receiver: Value): Value {
   Undefined
 }
 fn get_at(from: Value, i: Int, receiver: Value): Value {
+  if i > 4294967294 { return get_key(from, key_of(real(i)), receiver); }
   let at: Object? = none
   if from is Object { at = from } else {
     if from is Undefined or from is Null { error "TypeError: Cannot read properties of {from} (reading '{i}')" }
@@ -137,7 +139,17 @@ fn get_at(from: Value, i: Int, receiver: Value): Value {
   Undefined
 }
 # What an object has itself by a whole number, or none.
-fn own_at(o: Object, i: Int): Value? {
+fn own_at(o: Object, i: Int): Value? { let v = own_slot(o, i); if v is Fixed { v.value } else { v } }
+# Its flags, or -1.
+fn flags_at(o: Object, i: Int): Int {
+  let v = own_slot(o, i)
+  if v is none { return -1; }
+  if o is Boxed { if is_string(o.value) { if i < units_of(o.value) { return 2; } } }
+  let flags = if v is Fixed { v.flags } else { if v is Accessor { 14 } else { 7 } }
+  let state = state_of(o)
+  if state == 3 { flags & 10 } else { if state == 2 { flags & 11 } else { flags } }
+}
+fn own_slot(o: Object, i: Int): Value? {
   if o is Typed { return if i < o.count { typed_get(o, i) } else { none }; }
   if o is Listed { if i < o.count { let v = o.items[i]; if not (v is none) { return v; } } }
   if o is Boxed { if is_string(o.value) { if i < units_of(o.value) { return unit_text(unit_at(flat(o.value), i)); } } }
@@ -145,7 +157,7 @@ fn own_at(o: Object, i: Int): Value? {
   none
 }
 fn get_value(o: Value, k: Value): Value {
-  if k is Number { let i = index_of(k); if i >= 0 { return get_at(o, i, o); } }
+  if k is Number { let i = index_of(k); if i >= 0 { return get_at(o, i, o); } if o is Typed { return Undefined; } }
   if o is Undefined or o is Null { error "TypeError: Cannot read properties of {o} (reading '{quietly(k)}')" }
   let key = key_of(k)
   get_key(o, key, o)
@@ -171,7 +183,7 @@ fn put_key(o: Value, k: Key, v: Value, receiver: Value): Bytes {
     if o is Undefined or o is Null { error "TypeError: Cannot set properties of {o} (setting '{k}')" }
     return put_through(prototype_for(o), k, v, o);
   }
-  if o is Listed { if k == name "length" { if state_of(o) == 3 { return "TypeError: Cannot assign to read only property 'length' of object '[object Array]'"; } set_length(o, v); return ""; } }
+  if o is Listed { if k == name "length" { return put_long(o, v); } }
   let found = own(o, k)
   if found >= 0 {
     if found & 9 == 1 {
@@ -225,7 +237,7 @@ fn put_through(o: Value, k: Key, v: Value, receiver: Value): Bytes {
   }
   if k.index >= 0 { return put_at(receiver, k.index, v); }
   let found = own(receiver, k)
-  if found < 0 { if receiver is Listed and k == name "length" { set_length(receiver, v); return ""; } return put_new(receiver, k, v); }
+  if found < 0 { if receiver is Listed and k == name "length" { return put_long(receiver, v); } return put_new(receiver, k, v); }
   if found & 9 != 1 { return "TypeError: Cannot assign to read only property '{k}' of object"; }
   receiver.fields[found >> 4] = v
   if k == name "prototype" { if receiver is Closure { receiver.initial = none } }
@@ -241,6 +253,7 @@ fn put_by(a: Value, k: Key, v: Value, receiver: Value, at: Object): Bytes {
   "TypeError: Cannot set property {k} of {quietly(at)} which has only a getter"
 }
 fn put_at(o: Value, i: Int, v: Value): Bytes {
+  if i > 4294967294 { return put_key(o, key_of(real(i)), v, o); }
   if not (o is Object) {
     if o is Undefined or o is Null { error "TypeError: Cannot set properties of {o} (setting '{i}')" }
     return "TypeError: Cannot create property '{i}' on {type_of(o).bytes} '{quietly(o)}'";
@@ -250,6 +263,9 @@ fn put_at(o: Value, i: Int, v: Value): Bytes {
   if state_of(o) > 0 {
     if own_at(o, i) is none { return "TypeError: Cannot add property {i}, object is not extensible"; }
     if state_of(o) == 3 { return "TypeError: Cannot assign to read only property '{i}' of object '{if o is Array { "[object Array]" } else { "#<Object>" }}'"; }
+  }
+  if o is Listed {
+    if i >= o.count and is_length_held(o) { return "TypeError: Cannot add property {i}, object is not extensible"; }
   }
   if o is Listed {
     if i < o.count { if o.items[i] is none { if o.more is More { return put_far(o, i, v); } } o.items[i] = v; return ""; }
@@ -271,12 +287,19 @@ fn put_far(o: Object, i: Int, v: Value): Bytes {
   if m.numbers is none { m.numbers = new_hash() }
   let there = hash_get(m.numbers, real(i))
   if there is Accessor { return put_by(there, key_of(real(i)), v, o, o); }
+  if there is Fixed {
+    if there.flags & 8 != 0 { let by = there.value; return put_by(by, key_of(real(i)), v, o, o); }
+    if there.flags & 1 == 0 { return "TypeError: Cannot assign to read only property '{i}' of object '{if o is Array { "[object Array]" } else { "#<Object>" }}'"; }
+    there.value = v
+    return "";
+  }
   hash_put(m.numbers, real(i), v)
   if o is Listed { if i >= o.count { set_far_count(o, i + 1) } }
   ""
 }
 fn put_value(o: Value, k: Value, v: Value): Bytes {
-  if k is Number { let i = index_of(k); if i >= 0 { return put_at(o, i, v); } }
+  # No number is of a typed array but those its items are at.
+  if k is Number { let i = index_of(k); if i >= 0 { return put_at(o, i, v); } if o is Typed { let x = typed_from_value(o, v); return ""; } }
   if o is Undefined or o is Null { error "TypeError: Cannot set properties of {o} (setting '{quietly(k)}')" }
   let key = key_of(k)
   put_key(o, key, v, o)
@@ -289,16 +312,25 @@ fn set_far_count(a: Listed, n: Int) {
   for j in a.count .. n { a.items[j] = none }
   a.count = n
 }
-fn set_length(a: Listed, v: Value) {
+fn set_length(a: Listed, v: Value) { let wrong = put_long(a, v); if wrong.length > 0 { error "{wrong}" } }
+fn put_long(a: Listed, v: Value): Bytes {
   let x = number_of(v)
   let n = index_of(x)
   if n < 0 { error "RangeError: Invalid array length" }
-  if state_of(a) == 3 { error "TypeError: Cannot assign to read only property 'length' of object '[object Array]'" }
-  if n < a.count {
-    for j in n .. a.count { a.items[j] = none }
-    if a.more is More { if a.more.numbers is Hash { for j in n .. a.count { hash_remove(a.more.numbers, real(j)) } } }
-    a.count = n
-  } else { set_far_count(a, n) }
+  if is_length_held(a) { return "TypeError: Cannot assign to read only property 'length' of object '[object Array]'"; }
+  if n >= a.count { set_far_count(a, n); return ""; }
+  if a.more is More {
+    # As far as each may be taken away.
+    let j = a.count - 1
+    while j >= n {
+      if flags_at(a, j) & 4 == 0 { a.count = j + 1; return "TypeError: Cannot delete property '{j}' of [object Array]"; }
+      a.items[j] = none
+      if a.more.numbers is Hash { hash_remove(a.more.numbers, real(j)) }
+      j = j - 1
+    }
+  } else { for j in n .. a.count { a.items[j] = none } }
+  a.count = n
+  ""
 }
 
 # ---- defining ------------------------------------------------------------------------------------------------------
@@ -306,8 +338,11 @@ fn set_length(a: Listed, v: Value) {
 fn define_key(o: Object, k: Key, v: Value, flags: Int) {
   if k.index >= 0 {
     if o is Typed { if v is Accessor or k.index >= o.count { error "TypeError: Invalid typed array index" } typed_put(o, k.index, v); return; }
-    if v is Accessor or not (o is Listed) { set_defined(o, k.index, v); return; }
-    set_at(o, k.index, v)
+    if v is Accessor or not (o is Listed) or flags != 7 { set_defined(o, k.index, v, flags); return; }
+    if o is Listed {
+      if o.more is More { if o.more.numbers is Hash { hash_remove(o.more.numbers, real(k.index)) } }
+      if k.index < o.count { o.items[k.index] = v } else { set_at(o, k.index, v) }
+    }
     return;
   }
   if o is Listed { if k == name "length" { if not (v is Accessor) { set_length(o, v); return; } } }
@@ -321,10 +356,11 @@ fn define_key(o: Object, k: Key, v: Value, flags: Int) {
   if state_of(o) > 0 { error "TypeError: Cannot define property {k}, object is not extensible" }
   add_field(o, k, v, flags)
 }
-fn set_defined(o: Object, i: Int, v: Value) {
+fn set_defined(o: Object, i: Int, v: Value, flags: Int) {
   let m = more_of(o)
   if m.numbers is none { m.numbers = new_hash() }
-  hash_put(m.numbers, real(i), v)
+  let kept: Value = if flags == 7 or flags == 14 { v } else { new Fixed { value: v, flags: flags } }
+  hash_put(m.numbers, real(i), kept)
   if o is Listed { if i < o.count { o.items[i] = none } else { set_far_count(o, i + 1) } }
 }
 fn define_accessor(o: Object, k: Key, getter: Value, setter: Value, flags: Int) {
@@ -345,8 +381,9 @@ fn define_accessor(o: Object, k: Key, getter: Value, setter: Value, flags: Int) 
 fn delete_key(o: Object, k: Key): Truth {
   if o.shape.loose is Dictionary { let p = proxy_of(o); if p is Proxied { return proxy_delete(p, k); } }
   if k.index >= 0 {
-    if own_at(o, k.index) is none { return true; }
-    if state_of(o) > 1 or o is Typed { return false; }
+    let flags = flags_at(o, k.index)
+    if flags < 0 { return true; }
+    if flags & 4 == 0 or o is Typed { return false; }
     if o is Listed { if k.index < o.count { o.items[k.index] = none } }
     if o.more is More { if o.more.numbers is Hash { hash_remove(o.more.numbers, real(k.index)) } }
     return true;
@@ -400,10 +437,10 @@ fn keys_of(o: Object, all: Truth, symbols: Truth): Array {
     if o is Boxed { if is_string(o.value) { for i in 0 .. units_of(o.value) { push(out, number_string(real(i))) } } }
     if o is Typed { for i in 0 .. o.count { push(out, number_string(real(i))) } }
     let numbers: Hash? = if o.more is More { o.more.numbers } else { none }
-    if o is Listed { for i in 0 .. o.count { if not (own_at(o, i) is none) { push(out, number_string(real(i))) } } } else {
+    if o is Listed { for i in 0 .. o.count { if not (own_slot(o, i) is none) { if all or numbers is none or flags_at(o, i) & 2 != 0 { push(out, number_string(real(i))) } } } } else {
       if numbers is Hash {
         let sorted = new_array(numbers.live)
-        for i in 0 .. numbers.count { let k = numbers.keys[i]; if not (k is none) { push(sorted, k) } }
+        for i in 0 .. numbers.count { let k = numbers.keys[i]; if k is Number { if all or flags_at(o, whole(k)) & 2 != 0 { push(sorted, k) } } }
         sort_numbers(sorted)
         for i in 0 .. sorted.count { let x = sorted.items[i]; if x is Number { push(out, number_string(x)) } }
       }

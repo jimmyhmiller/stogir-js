@@ -35,7 +35,9 @@ op Next(it)
   | error "TypeError: this is not gone through (this is a mistake of the compiler)"
 op Going(v) | => not (v is Unset)
 # The same for a pattern, where there may be no more: undefined.
-op NextOr(it) | => { let v = next_of_any(it); if v is Unset { Undefined } else { v } }
+op NextOr(it)
+  | it: Iterating, it.how == 0, a = it.over, a: Array, i = it.at, i < a.count, v = a.items[i], not (v is none) => { it.at = i + 1; v }
+  | => { let v = next_of_any(it); if v is Unset { Undefined } else { v } }
 op RestIn(it) | => {
   let a = new_array(4)
   let v = next_of_any(it)

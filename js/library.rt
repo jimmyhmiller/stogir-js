@@ -368,21 +368,30 @@ fn put_described(o: Object, k: Key, d: Value): Bytes {
   let proxied = proxy_of(o)
   if proxied is Proxied { return proxy_define(proxied, k, d); }
   if not (d is Object) { error "TypeError: Property description must be an object: {quietly(d)}" }
-  let there = if k.index >= 0 { if has_own(o, k) { 7 } else { -1 } } else { own(o, k) }
+  let there = if k.index >= 0 { flags_at(o, k.index) } else { own(o, k) }
   let is_there = there >= 0
   let was = if is_there { there & 15 } else { 0 }
-  if o is Array and k == name "length" { was = 1; is_there = true }
+  if o is Array and k == name "length" { was = if is_length_held(o) { 0 } else { 1 }; is_there = true }
   let writable = said_flag(d, name "writable")
   let seen = said_flag(d, name "enumerable")
   let changeable = said_flag(d, name "configurable")
   let flags = (if seen == 1 or (seen < 0 and was & 2 != 0) { 2 } else { 0 }) + (if changeable == 1 or (changeable < 0 and was & 4 != 0) { 4 } else { 0 })
+  let had: Value? = none
+  if k.index >= 0 { had = own_at(o, k.index) } else { if there >= 0 { had = o.fields[there >> 4] } }
+  if o is Array and k == name "length" { had = real(o.count) }
   if is_there and was & 4 == 0 {
     if changeable == 1 or (seen >= 0 and seen * 2 != was & 2) or (was & 9 == 0 and writable == 1) { return "TypeError: Cannot redefine property: {k}"; }
     if was & 9 == 0 and has_key(d, name "value") {
       let v = get_key(d, name "value", d)
-      if not same_value(v, o.fields[there >> 4]) { return "TypeError: Cannot redefine property: {k}"; }
+      if not same_value(v, had) { return "TypeError: Cannot redefine property: {k}"; }
     }
-    if has_key(d, name "get") or has_key(d, name "set") { return "TypeError: Cannot redefine property: {k}"; }
+    if was & 8 != 0 {
+      if has_key(d, name "value") or writable >= 0 { return "TypeError: Cannot redefine property: {k}"; }
+      if had is Accessor {
+        if has_key(d, name "get") { if get_key(d, name "get", d) != had.getter { return "TypeError: Cannot redefine property: {k}"; } }
+        if has_key(d, name "set") { if get_key(d, name "set", d) != had.setter { return "TypeError: Cannot redefine property: {k}"; } }
+      }
+    } else { if has_key(d, name "get") or has_key(d, name "set") { return "TypeError: Cannot redefine property: {k}"; } }
   }
   if has_key(d, name "get") or has_key(d, name "set") {
     if has_key(d, name "value") or writable >= 0 { error "TypeError: Invalid property descriptor. Cannot both specify accessors and a value or writable attribute" }
@@ -396,13 +405,24 @@ fn put_described(o: Object, k: Key, d: Value): Bytes {
   }
   let says = has_key(d, name "value")
   let v = if says { get_key(d, name "value", d) } else { Undefined }
-  if o is Array and k == name "length" { if says { set_length(o, v) } return ""; }
-  if is_there and was & 8 != 0 and not says and writable < 0 { change_flags(o, k, flags + 8); return ""; }
+  if o is Array and k == name "length" {
+    let wrong = if says and was == 1 { put_long(o, v) } else { "" }
+    if writable == 0 { let m = more_of(o); m.length_held = true }
+    return wrong;
+  }
+  if is_there and was & 8 != 0 and not says and writable < 0 { with_flags(o, k, flags + 8); return ""; }
   let written = flags + (if writable == 1 or (writable < 0 and was & 9 == 1) { 1 } else { 0 })
-  if is_there and not says and was & 8 == 0 { if k.index < 0 { change_flags(o, k, written) } return ""; }
-  if not is_there and state_of(o) > 0 { return "TypeError: Cannot define property {k}, object is not extensible"; }
+  if is_there and not says and was & 8 == 0 { with_flags(o, k, written); return ""; }
+  if not is_there and (state_of(o) > 0 or (o is Array and k.index >= 0 and is_length_held(o) and k.index >= count_of(o))) { return "TypeError: Cannot define property {k}, object is not extensible"; }
   define_key(o, k, v, written)
   ""
+}
+fn count_of(o: Object): Int { if o is Listed { o.count } else { 0 } }
+fn with_flags(o: Object, k: Key, flags: Int) {
+  if k.index < 0 { change_flags(o, k, flags); return; }
+  if o is Typed { return; }
+  let v = own_at(o, k.index)
+  if not (v is none) { if flags_at(o, k.index) != flags { define_key(o, k, v, flags) } }
 }
 fn define_all(o: Object, properties: Value) {
   let p = object_of(properties)
@@ -426,9 +446,9 @@ fn description_of(o: Object, k: Key): Value {
   if not has_own(o, k) { return Undefined; }
   let v: Value = Undefined
   let flags = 7
-  if k.index >= 0 { let x = own_at(o, k.index); if not (x is none) { v = x } if state_of(o) == 3 { flags = 2 } if v is Accessor { flags = flags + 8 } } else {
+  if k.index >= 0 { let x = own_at(o, k.index); if not (x is none) { v = x } flags = flags_at(o, k.index) } else {
     let found = own(o, k)
-    if found >= 0 { v = o.fields[found >> 4]; flags = found & 15 } else { v = get_key(o, k, o); flags = if o is Array { 1 } else { 0 } }
+    if found >= 0 { v = o.fields[found >> 4]; flags = found & 15 } else { v = get_key(o, k, o); flags = if o is Array and not is_length_held(o) { 1 } else { 0 } }
   }
   let d = plain_object()
   if v is Accessor { set_named(d, name "get", v.getter); set_named(d, name "set", v.setter) } else {
@@ -443,8 +463,8 @@ native Object.getOwnPropertyDescriptor(this, v, k) { let o = object_of(v); let k
 native Object.getOwnPropertyDescriptors(this, v) {
   let o = object_of(v)
   let out = plain_object()
-  let keys = keys_of(o, true, false)
-  for i in 0 .. keys.count { let k = key_of(item(keys, i)); set_named(out, k, description_of(o, k)) }
+  let keys = both_keys(o)
+  for i in 0 .. keys.count { let k = key_of(item(keys, i)); let d = description_of(o, k); if d is Object { set_named(out, k, d) } }
   out
 }
 fn hold_still(o: Object, state: Int) {
@@ -490,11 +510,10 @@ fn is_still(o: Object, state: Int): Truth {
   }
   if state_of(o) == 0 { return false; }
   if state == 1 or state_of(o) >= state { return true; }
-  let keys = keys_of(o, true, false)
+  let keys = both_keys(o)
   for i in 0 .. keys.count {
     let k = key_of(item(keys, i))
-    if k.index >= 0 { return false; }
-    let found = own(o, k)
+    let found = if k.index >= 0 { flags_at(o, k.index) } else { own(o, k) }
     if found >= 0 { if found & 4 != 0 or (state == 3 and found & 9 == 1) { return false; } }
   }
   true

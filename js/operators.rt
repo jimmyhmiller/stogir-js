@@ -130,6 +130,9 @@ op GetField(o, const n: Key)
   | o: String, per t = string_prototype.shape, at = place(t, n), at >= 0 => string_prototype.fields[at]
   | o: Rope, per t = string_prototype.shape, at = place(t, n), at >= 0 => string_prototype.fields[at]
   | o: Number, per t = number_prototype.shape, at = place(t, n), at >= 0 => number_prototype.fields[at]
+  # What nothing has, up to the end of what it could be from.
+  | o: Object, per s = o.shape, place(s, n) == -1, n != name "length", p = s.proto, p is Object, per t = p.shape, place(t, n) == -1, t.proto is none => Undefined
+  | o: Object, per s = o.shape, place(s, n) == -1, n != name "length", p = s.proto, p is Object, per t = p.shape, place(t, n) == -1, q = t.proto, q is Object, per u = q.shape, place(u, n) == -1, u.proto is none => Undefined
   | => get_key(o, n, o)
 # Where the program is not strict (`strict` 0), what cannot be written to is left as it is.
 op SetField(o, const n: Key, v, const strict: Int)
@@ -138,27 +141,24 @@ op SetField(o, const n: Key, v, const strict: Int)
   | => { if strict == 1 { set_key(o, n, v) } else { put_key(o, n, v, o) } v }
 op GetIndex(o, k)
   | o: Array, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v = o.items[i], not (v is none) => v
-  | o: Typed, per h = o.how, h == 0, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k => real(o.buffer.data.u8[o.start + i])
-  | o: Typed, per h = o.how, h == 1, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k => real(o.buffer.data.i8[o.start + i])
-  | o: Typed, per h = o.how, h == 2, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k => real(o.buffer.data.u8[o.start + i])
-  | o: Typed, per h = o.how, h == 3, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k => real(o.buffer.data.u16[o.start + i])
-  | o: Typed, per h = o.how, h == 4, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k => real(o.buffer.data.i16[o.start + i])
-  | o: Typed, per h = o.how, h == 5, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k => real(o.buffer.data.u32[o.start + i])
-  | o: Typed, per h = o.how, h == 6, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k => real(o.buffer.data.i32[o.start + i])
-  | o: Typed, per h = o.how, h == 7, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k => o.buffer.data.f32[o.start + i]
-  | o: Typed, per h = o.how, h == 8, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k => o.buffer.data.f64[o.start + i]
+  # Of what sort its items are is one key: only what is done with that sort is made code of.
+  | o: Typed, per h = o.how, h < 9, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k =>
+      if h == 8 { o.buffer.data.f64[o.start + i] } else { if h == 7 { o.buffer.data.f32[o.start + i] } else {
+        real(if h == 0 { o.buffer.data.u8[o.start + i] } else { if h == 6 { o.buffer.data.i32[o.start + i] } else { if h == 5 { o.buffer.data.u32[o.start + i] } else {
+          if h == 3 { o.buffer.data.u16[o.start + i] } else { if h == 4 { o.buffer.data.i16[o.start + i] } else { if h == 1 { o.buffer.data.i8[o.start + i] } else { o.buffer.data.u8[o.start + i] } } } } } }) } }
   | => get_value(o, k)
 op SetIndex(o, k, v, const strict: Int)
   | o: Array, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, o.more is none => { o.items[i] = v; v }
   | o: Array, k: Number, i = whole(k), i == o.count, real(i) == k, o.more is none, i < o.items.room => { o.items[i] = v; o.count = i + 1; v }
-  | o: Typed, per h = o.how, h == 0, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number, near(v) => { o.buffer.data.u8[o.start + i] = whole(v); v }
-  | o: Typed, per h = o.how, h == 1, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number, near(v) => { o.buffer.data.i8[o.start + i] = whole(v); v }
-  | o: Typed, per h = o.how, h == 3, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number, near(v) => { o.buffer.data.u16[o.start + i] = whole(v); v }
-  | o: Typed, per h = o.how, h == 4, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number, near(v) => { o.buffer.data.i16[o.start + i] = whole(v); v }
-  | o: Typed, per h = o.how, h == 5, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number, near(v) => { o.buffer.data.u32[o.start + i] = whole(v); v }
-  | o: Typed, per h = o.how, h == 6, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number, near(v) => { o.buffer.data.i32[o.start + i] = whole(v); v }
-  | o: Typed, per h = o.how, h == 7, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number => { o.buffer.data.f32[o.start + i] = v; v }
-  | o: Typed, per h = o.how, h == 8, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number => { o.buffer.data.f64[o.start + i] = v; v }
+  | o: Typed, per h = o.how, h < 7, h != 2, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number, near(v) => {
+      if h == 0 { o.buffer.data.u8[o.start + i] = whole(v) } else { if h == 6 { o.buffer.data.i32[o.start + i] = whole(v) } else { if h == 5 { o.buffer.data.u32[o.start + i] = whole(v) } else {
+        if h == 3 { o.buffer.data.u16[o.start + i] = whole(v) } else { if h == 4 { o.buffer.data.i16[o.start + i] = whole(v) } else { o.buffer.data.i8[o.start + i] = whole(v) } } } } }
+      v
+    }
+  | o: Typed, per h = o.how, h > 6, h < 9, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v: Number => {
+      if h == 8 { o.buffer.data.f64[o.start + i] = v } else { o.buffer.data.f32[o.start + i] = v }
+      v
+    }
   | => { if strict == 1 { set_value(o, k, v) } else { put_value(o, k, v) } v }
 
 # ---- names of the whole program ------------------------------------------------------------------------------------
@@ -199,9 +199,22 @@ op KeyOf(k)
   | => { let key = key_of(k); value_of_key(key) }
 op Copied(o, from) | o: Object => { copy_all(o, from); from }
                    | error "TypeError: only an object is made (this is a mistake of the compiler)"
+# Whether all it has is seen and may be changed, and it is an object as programs write them: one like it has the same shape.
+pure all_plain(s: Shape): Truth {
+  if s.loose is Dictionary or s.opaque { return false; }
+  let at = s
+  while at.count > 0 { if at.flags != 7 { return false; } at = at.before }
+  at == object_shape
+}
 fn copy_all(o: Object, from: Value) {
   if from is Undefined or from is Null { return; }
   let f = object_of(from)
+  if f.more is none and o.more is none and o.shape == object_shape { let s = f.shape; if all_plain(s) {
+    if o.fields.room < s.count { o.fields = array [Value; s.count + 2] }
+    for i in 0 .. s.count { o.fields[i] = f.fields[i] }
+    o.shape = s
+    return;
+  } }
   let keys = keys_to_ask(f, true)
   let was = f.shape
   for i in 0 .. keys.count {
@@ -231,8 +244,7 @@ fn still_listed(o: Object, k: Key, was: Shape): Truth {
 # Whether it is the object's own, and one that is gone through.
 fn is_listed(o: Object, k: Key): Truth {
   if proxy_of(o) is Proxied { let d = description_of(o, k); return if d is Object { truth(get_key(d, name "enumerable", d)) } else { false }; }
-  if k.index >= 0 { return has_own(o, k); }
-  let found = own(o, k)
+  let found = if k.index >= 0 { flags_at(o, k.index) } else { own(o, k) }
   found >= 0 and found & 2 != 0
 }
 op Array(const room: Int) | => new_array(room)

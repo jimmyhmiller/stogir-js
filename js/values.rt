@@ -21,7 +21,7 @@ object Object   { var shape: Shape, var fields: [Value], var more: More? }
 # `root`: the shape of objects that have this one for their prototype and no fields. `numbers`: what
 # is found by a whole number, but in arrays. `state`: 0, or 1 where nothing is added to it, 2 where
 # nothing is taken away either, 3 where nothing changes. `maker`: the function whose `new` makes objects of this prototype.
-object More     { var root: Shape?, var numbers: Hash?, var state: Int, var maker: Value }
+object More     { var root: Shape?, var numbers: Hash?, var state: Int, var maker: Value, var length_held: Truth }
 object Listed is Object { var items: [Value?], var count: Int }
 object Array is Listed {}
 object Arguments is Listed {}
@@ -39,6 +39,8 @@ object Date is Object { var time: Float }
 object Collection is Object { var table: Hash, how: Int }
 object Iterating is Object { var over: Value, var at: Int, how: Int }
 object Accessor { var getter: Value, var setter: Value }
+# What is in an object by a whole number, where it may not be written, seen or taken away as others may (`flags`, as a shape has them).
+object Fixed    { var value: Value, var flags: Int }
 
 object Cell     { var value: Value }
 # What a function of the program is, made once. `all`: it is given an array of all it is called with

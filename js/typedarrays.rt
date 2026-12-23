@@ -284,8 +284,25 @@ native TypedArray.prototype.fill(this, v, from, to) {
   let x = typed_from_value(t, v)
   let start = place_said(from, t.count, 0)
   let end = place_said(to, t.count, t.count)
-  for i in start .. end { typed_store(t.buffer.data, t.how, t.start + i, x) }
+  if start < end { typed_store(t.buffer.data, t.how, t.start + start, x); fill_on(t.buffer.data, typed_size(t.how), t.start + start, t.start + end) }
   t
+}
+# What is at `from` goes to all the places after it, before `end`: places of `size` bytes.
+fn fill_on(data: Bytes, size: Int, from: Int, end: Int) {
+  if size == 1 {
+    let x = data.u8[from]
+    let i = from
+    while i < end and i & 3 != 0 { data.u8[i] = x; i = i + 1 }
+    let last = end >> 2
+    if i >> 2 < last { for j in i >> 2 .. last { data.u32[j] = x * 16843009 } i = last << 2 }
+    while i < end { data.u8[i] = x; i = i + 1 }
+    return;
+  }
+  if size == 2 { let x = data.u16[from]; for i in from .. end { data.u16[i] = x } return; }
+  if size == 4 { let x = data.u32[from]; for i in from .. end { data.u32[i] = x } return; }
+  let low = data.u32[from * 2]
+  let high = data.u32[from * 2 + 1]
+  for i in from .. end { data.u32[i * 2] = low; data.u32[i * 2 + 1] = high }
 }
 native TypedArray.prototype.set(this, v, at) {
   let t = typed_in(this)

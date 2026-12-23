@@ -20,6 +20,8 @@ shape Var       = var(_...) | varstart(_...) | varleft(_...)
 shape Let       = let(_...) | class(_...) | letstart(_...) | letleft(_...)
 shape Const     = const(_...) | conststart(_...) | constleft(_...)
 shape Function  = function(_, _) | generator(_, _) | async_function(_, _) | async_generator(_, _)
+shape Plain     = function(_, _)
+shape Lexical   = let(_...) | class(_...) | const(_...)
 shape Bind      = bind(_)
 # What may have a name in it that it declares.
 shape Binding   = var(_...) | varstart(_...) | varleft(_...) | let(_...) | const(_...) | letstart(_...) | conststart(_...) | letleft(_...) | constleft(_...)
@@ -86,18 +88,55 @@ eval hoist(all...) = {
   find names... = Bind in vars... through Binding
   for n in names { if declared n { } else { declare n = value Undefined } }
   declared_in(all...)
+  # A function in a block is one of the whole function too, but in a strict one (`block_named`).
+  if kind "(strict)" strict { } else {
+    find deep... = Plain in all... outside Scoped
+    for f in deep { function_named(f) }
+  }
 }
 eval declared_in(all...) = {
-  find lets... = Let in all... through Never
-  find names... = Bind in lets... through Binding
-  for n in names { announce n = value Unset }
-  find consts... = Const in all... through Never
-  find fixed... = Bind in consts... through Binding
-  for n in fixed { announce n as const = value Unset }
   find made... = Function in all... through Never
   for f in made { function_named(f) }
+  lets_in(all...)
   for f in made { function_put(f) }
 }
+eval lets_in(all...) = {
+  find lets... = Let in all... through Never
+  find names... = Bind in lets... through Binding
+  for n in names { not_twice(n); announce n as let = value Unset }
+  find consts... = Const in all... through Never
+  find fixed... = Bind in consts... through Binding
+  for n in fixed { not_twice(n); announce n as const = value Unset }
+}
+eval not_twice(n) = { if declared n { refuse "Identifier has already been declared, at" at n } }
+# In a block the same, and no `var` in it is of a name that the block declares.
+eval declared_in_block(all...) = {
+  lets_in(all...)
+  find made... = Function in all... through Never
+  for f in made { block_named(f) }
+  for f in made { function_put(f) }
+  find lets... = Lexical in all... through Never
+  if any lets { vars_beyond(all...) }
+}
+eval vars_beyond(all...) = {
+  find vars... = Var in all... outside Scoped
+  find names... = Bind in vars... through Binding
+  for n in names { not_twice(n) }
+}
+eval block_named(function(n, _)) = {
+  if declared n {
+    if kind "(strict)" strict { not_twice(n) }
+    if kind n let { not_twice(n) }
+    if kind n const { not_twice(n) }
+  } else {
+    if kind "(strict)" strict { name_there(n) } else {
+      if own n { if kind n let { name_there(n) }; if kind n const { name_there(n) } } else { name_there(n) }
+    }
+  }
+}
+eval block_named(generator(n, _))       = { not_twice(n); name_there(n) }
+eval block_named(async_function(n, _))  = { not_twice(n); name_there(n) }
+eval block_named(async_generator(n, _)) = { not_twice(n); name_there(n) }
 eval function_named(function(n, _))        = name_there(n)
 eval function_named(generator(n, _))       = name_there(n)
 eval function_named(async_function(n, _))  = name_there(n)
@@ -114,7 +153,9 @@ eval async_generator(_, _) = { }
 eval empty()         = { }
 eval empty(_)        = { }
 eval debugger(_...)  = { }
-eval block(all...)   = scope { declared_in(all...); all... }
+eval block(all...)   = scope { declared_in_block(all...); all... }
+# A statement that has parts has no value till one of them has.
+eval valueless()     = { if own "(value)" { variable "(value)" = value Undefined } }
 # What is done last has no value of its own.
 eval finish(f)       = if own "(value)" { let kept = variable "(value)"; f; variable "(value)" = kept } else { f }
 eval expression(e)   = if own "(value)" { variable "(value)" = e } else { e }
@@ -248,7 +289,7 @@ eval forawait(l, e, b) = {
       loop {
         let x = NextAsync(through_it)
         break unless truth(Going(x))
-        region "continue" { scope { declared_in(l); left_put(l); b } }
+        region "continue" { scope { lets_in(l); vars_beyond(b); left_put(l); b } }
       }
     } finally { CloseAsync(through_it) }
   }
@@ -272,7 +313,8 @@ eval name_put(n) = {
 }
 eval global_put(n) = { if kind "(strict)" strict { SetGlobalThere(name n, x) } else { SetGlobal(name n, x) } }
 # The same where it is declared, or a parameter.
-eval put(bind(n)) = { if early n { define n = x } else { variable n = x } }
+eval put(bind(n)) = put_name(n)
+eval put_name(n)   = { if early n { define n = x } else { variable n = x } }
 
 eval var(ds...)        = { for d in ds { var_of(d) } }
 eval varstart(ds...)   = { for d in ds { var_of(d) } }
@@ -299,8 +341,10 @@ eval value_named(n, classvalue(lambdaname(), h, ms, u))   = class_of(n, h, ms, u
 eval value_named(_, v)                                    = v
 
 # ---- patterns, where something is declared -------------------------------------------------------------------------------
+eval put(default(bind(n), e)) = { let x = if truth(IsUndefined(x)) { value_named(n, e) } else { x }; put_name(n) }
 eval put(default(t, e)) = { let x = if truth(IsUndefined(x)) { e } else { x }; put(t) }
-eval put(arraypattern(ps...)) = { let it = Iterate(x); for p in ps { item_put(p) }; Close(it) }
+# Whatever an item is put in may fail, and then what they are from is closed too.
+eval put(arraypattern(ps...)) = { let it = Iterate(x); try { for p in ps { item_put(p) } } finally { Close(it) } }
 eval put(objectpattern(ps..., restpart(t))) = { Something(x); let taken = Array(8); for p in ps { taken_put(p) }; let x = Without(x, taken); put(t) }
 eval put(objectpattern(ps...)) = { Something(x); for p in ps { field_put(p) } }
 eval item_put(hole(_))      = NextOr(it)
@@ -317,35 +361,55 @@ eval taken_put(keyed(k, t)) = { let spot = KeyOf(k); Item(taken, spot); let x = 
 
 # The same where it is only assigned to, which is written as an array or an object.
 eval assign_put(name(n))                          = name_put(n)
-eval assign_put(assign(t, op('='), e))            = { let x = if truth(IsUndefined(x)) { e } else { x }; assign_put(t) }
-eval assign_put(array(ps...))                     = { let it = Iterate(x); for p in ps { assign_item(p) }; Close(it) }
-eval assign_put(object(ps..., spread(t)))         = { Something(x); let taken = Array(8); for p in ps { assign_taken(p) }; let x = Without(x, taken); assign_put(t) }
-eval assign_put(object(ps...))                    = { Something(x); for p in ps { assign_field(p) } }
+eval assign_put(array(ps...))                     = { let it = Iterate(x); try { for p in ps { into(p, p) } } finally { Close(it) } }
+eval assign_put(object(ps..., spread(t)))         = { Something(x); let taken = Array(8); for p in ps { taken_into(p, p) }; let x = Without(x, taken); assign_put(t) }
+eval assign_put(object(ps...))                    = { Something(x); for p in ps { into(p, p) } }
 eval assign_put(chain(first, most..., get(n)))    = { let o = chain(first, most...); field_is(n) }
 eval assign_put(chain(first, most..., index(k)))  = { let o = chain(first, most...); let spot = k; index_is(k) }
 eval assign_put(chain(first, most..., getprivate(n))) = SetPrivate(chain(first, most...), variable n, x)
 eval assign_put(t)                                = refuse "Invalid assignment target" at t
-eval assign_item(hole(_))    = NextOr(it)
-eval assign_item(hole())     = NextOr(it)
-eval assign_item(element(t)) = { let x = NextOr(it); assign_put(t) }
-eval assign_item(spread(t))  = { let x = RestIn(it); assign_put(t) }
-eval assign_field(short(name(n)))    = { let x = GetField(x, name n); name_put(n) }
-eval assign_field(cover(name(n), e)) = { let x = GetField(x, name n); let x = if truth(IsUndefined(x)) { e } else { x }; name_put(n) }
-eval assign_field(pair(key(n), t))   = { let x = GetField(x, name n); assign_put(t) }
-eval assign_field(pair(k, t))        = { let spot = k; let x = GetIndex(x, spot); assign_put(t) }
-eval assign_field(p)                 = refuse "Invalid destructuring assignment target" at p
-eval assign_taken(short(name(n)))    = { Item(taken, constant text_of_name(n)); let x = GetField(x, name n); name_put(n) }
-eval assign_taken(cover(name(n), e)) = { Item(taken, constant text_of_name(n)); let x = GetField(x, name n); let x = if truth(IsUndefined(x)) { e } else { x }; name_put(n) }
-eval assign_taken(pair(k, t))        = { let spot = KeyOf(k); Item(taken, spot); let x = GetIndex(x, spot); assign_put(t) }
-eval assign_taken(p)                 = refuse "Invalid destructuring assignment target" at p
+# One part `p` of those, which is first where it goes: what that is of is found before what goes there is.
+eval into(hole(_), _)             = NextOr(it)
+eval into(hole(), _)              = NextOr(it)
+eval into(element(t), p)          = into_target(t, p)
+eval into(spread(t), p)           = into_target(t, p)
+eval into(pair(key(_), t), p)     = into_target(t, p)
+eval into(pair(k, t), p)          = { let by = k; into_target(t, p) }
+eval into(short(name(n)), _)      = { let x = GetField(x, name n); name_put(n) }
+eval into(cover(name(n), e), _)   = { let x = GetField(x, name n); let x = if truth(IsUndefined(x)) { value_named(n, e) } else { x }; name_put(n) }
+eval into(p, _)                   = refuse "Invalid destructuring assignment target" at p
+eval into_target(assign(t, op('='), _), p) = into_target(t, p)
+eval into_target(chain(first, most..., get(n)), p)        = { let o = chain(first, most...); let x = got(p); field_is(n) }
+eval into_target(chain(first, most..., index(k)), p)      = { let o = chain(first, most...); let spot = k; let x = got(p); index_is(k) }
+eval into_target(chain(first, most..., getprivate(n)), p) = { let o = chain(first, most...); let x = got(p); SetPrivate(o, variable n, x) }
+eval into_target(t, p)            = { let x = got(p); assign_put(t) }
+# What goes there: an item, all that are left, or a property `by`; or what is said for where that is undefined.
+eval got(p)                       = { let x = found(p); defaulted(p) }
+eval found(element(_))            = NextOr(it)
+eval found(spread(_))             = RestIn(it)
+eval found(pair(key(n), _))       = GetField(x, name n)
+eval found(pair(_, _))            = GetIndex(x, by)
+eval defaulted(element(t))        = default_of(t)
+eval defaulted(pair(_, t))        = default_of(t)
+eval defaulted(_)                 = x
+eval default_of(assign(name(n), op('='), e)) = if truth(IsUndefined(x)) { value_named(n, e) } else { x }
+eval default_of(assign(_, op('='), e))       = if truth(IsUndefined(x)) { e } else { x }
+eval default_of(_)                = x
+# The same, where what is left goes somewhere after.
+eval taken_into(short(name(n)), p)    = { Item(taken, constant text_of_name(n)); into(p, p) }
+eval taken_into(cover(name(n), _), p) = { Item(taken, constant text_of_name(n)); into(p, p) }
+eval taken_into(pair(k, t), p)        = { let by = KeyOf(k); Item(taken, by); into_target(t, p) }
+eval taken_into(p, _)                 = into(p, p)
 
 # ---- control ------------------------------------------------------------------------------------------------------------------
-eval if(t, yes)      = { if truth(t) { yes } }
-eval if(t, yes, no)  = { if truth(t) { yes } else { no } }
-eval while(t, b)     = region "break" { loop { break unless truth(t); region "continue" { b } } }
-eval dowhile(b, t)   = region "break" { loop { region "continue" { b }; break unless truth(t) } }
+eval if(t, yes)      = { valueless(); if truth(t) { yes } }
+eval if(t, yes, no)  = { valueless(); if truth(t) { yes } else { no } }
+eval while(t, b)     = region "break" { valueless(); loop { break unless truth(t); region "continue" { b } } }
+eval dowhile(b, t)   = region "break" { valueless(); loop { region "continue" { b }; break unless truth(t) } }
 eval for(s, t, u, b) = scope {
-  declared_in(s)
+  valueless()
+  lets_in(s)
+  vars_beyond(b)
   s
   find lets... = Let in s through Never
   find names... = Bind in lets... through Binding
@@ -363,6 +427,7 @@ eval test(e)   = break unless truth(e)
 eval update()  = { }
 eval update(e) = e
 eval forin(l, e, b) = {
+  valueless()
   let whole = e
   let all = KeysThrough(whole)
   region "break" {
@@ -374,20 +439,21 @@ eval forin(l, e, b) = {
         variable "(spot)" = Add(variable "(spot)", constant 1)
         region "continue" {
           if truth(IsNullish(x)) { leave "continue" }
-          scope { declared_in(l); left_put(l); b }
+          scope { lets_in(l); vars_beyond(b); left_put(l); b }
         }
       }
     }
   }
 }
 eval forof(l, e, b) = {
+  valueless()
   let through_it = Iterate(e)
   region "break" {
     try {
       loop {
         let x = Next(through_it)
         break unless truth(Going(x))
-        region "continue" { scope { declared_in(l); left_put(l); b } }
+        region "continue" { scope { lets_in(l); vars_beyond(b); left_put(l); b } }
       }
     } finally { Close(through_it) }
   }
@@ -405,18 +471,20 @@ eval continue(_, l)    = { refuse "Undefined label" at l unless inside l; leave 
 
 # Each arm begins at the end of a region that is named for it, which the tests are in the innermost of.
 eval switch(e, all) = {
+  valueless()
   let x = e
   region "break" {
     scope {
       find lets... = Let in all through Arms
       find names... = Bind in lets... through Binding
-      for n in names { announce n loosely = value Unset }
+      for n in names { not_twice(n); announce n as let loosely = value Unset }
       find consts... = Const in all through Arms
       find fixed... = Bind in consts... through Binding
-      for n in fixed { announce n as const loosely = value Unset }
+      for n in fixed { not_twice(n); announce n as const loosely = value Unset }
       find made... = Function in all through Arms
-      for f in made { function_named(f) }
+      for f in made { block_named(f) }
       for f in made { function_put(f) }
+      if any lets { vars_beyond(all) } else { if any consts { vars_beyond(all) } }
       find arms... = Case in all through Arms
       arms_of(all, arms...)
     }
@@ -440,15 +508,23 @@ eval arm_of(case(_, b))     = b
 eval arm_of(otherwise(b))   = b
 eval arm(all...)            = { all... }
 
-eval try(b, catch(parts...))             = try { b } catch e { let x = e; caught(parts...) }
-eval try(b, finally(f))                  = try { b } finally { finish(f) }
-eval try(b, catch(parts...), finally(f)) = try { try { b } catch e { let x = e; caught(parts...) } } finally { finish(f) }
+eval try(b, h)       = { valueless(); tried(b, h) }
+eval try(b, h, f)    = { valueless(); tried(b, h, f) }
+eval tried(b, catch(parts...))             = try { b } catch e { let x = e; caught(parts...) }
+eval tried(b, finally(f))                  = try { b } finally { finish(f) }
+eval tried(b, catch(parts...), finally(f)) = try { try { b } catch e { let x = e; caught(parts...) } } finally { finish(f) }
 eval caught(b)    = b
 eval caught(t, b) = scope {
   find names... = Bind in t through Binding
-  for n in names { announce n = value Unset }
+  for n in names { not_twice(n); announce n = value Unset }
   put(t)
-  b
+  body_of_catch(b)
+}
+eval body_of_catch(block(all...)) = {
+  find lets... = Lexical in all... through Never
+  find again... = Bind in lets... through Binding
+  for n in again { not_twice(n) }
+  scope { declared_in_block(all...); all... }
 }
 
 # ---- operators -----------------------------------------------------------------------------------------------------------------

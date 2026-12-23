@@ -112,22 +112,27 @@ function by(a, f) {
   'Array.prototype.flatMap'(f, on = undefined) {
     const o = %%object(this), n = %%length(o);
     %%function(f);
-    const out = %%array();
-    for (let i = 0; i < n; i++) if (%%has(o, i)) %%flatten(out, %%call(f, on, o[i], i, o));
+    const out = %%like(o, 0), all = %%array();
+    for (let i = 0; i < n; i++) if (%%has(o, i)) %%flatten(all, %%call(f, on, o[i], i, o));
+    for (let i = 0; i < all.length; i++) %%put(out, i, all[i]);
     return out;
   },
   'Array.prototype.sort'(f) {
     %%comparator(f);
     const o = %%object(this), n = %%length(o);
     const all = %%found(o, n);
-    let missing = 0;
-    for (let i = 0; i < n && all.length + missing < n; i++) if (%%has(o, i) && o[i] === undefined) missing++;
+    let there = all.length;
+    while (there > 0 && all[there - 1] === undefined) there--;
+    const missing = all.length - there;
+    all.length = there;
     return %%back(o, f === undefined ? %%sorted(all) : by(all, f), missing, n);
   },
   'Array.prototype.toSorted'(f) {
     %%comparator(f);
     const o = %%object(this), n = %%length(o);
-    const all = %%found(o, n), out = f === undefined ? %%sorted(all) : by(all, f);
+    const all = %%found(o, n);
+    while (all.length > 0 && all[all.length - 1] === undefined) all.length--;
+    const out = f === undefined ? %%sorted(all) : by(all, f);
     for (let i = all.length; i < n; i++) %%push(out, undefined);
     return out;
   },

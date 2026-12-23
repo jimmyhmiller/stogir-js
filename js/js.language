@@ -32,3 +32,4 @@ meaning "meaning.rt"
 tokens Token
 behind Newline
 throws
+spelled name_written

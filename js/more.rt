@@ -24,14 +24,19 @@ fn clock_said(k: Key) {
 }
 
 # ---- arrays, objects and maps ---------------------------------------------------------------------------------------------
-native Array.prototype.toSpliced(this, start, removed, args...) {
-  let a = listed_copy(this)
-  let from = place_said(start, a.count, 0)
-  let gone = if removed is Undefined { if start is Undefined { 0 } else { a.count - from } } else { count_said(removed, a.count - from) }
-  let out = new_array(a.count - gone + args.count)
-  for i in 0 .. from { push(out, item(a, i)) }
-  for i in 0 .. args.count { push(out, args[i]) }
-  for i in from + gone .. a.count { push(out, item(a, i)) }
+native Array.prototype.toSpliced(this, said...) {
+  let o = object_of(this)
+  let n = length_of(o)
+  let from = if said.count > 0 { place_said(said[0], n, 0) } else { 0 }
+  let gone = if said.count == 0 { 0 } else { n - from }
+  if said.count > 1 { gone = count_said(said[1], n - from) }
+  let more = if said.count > 2 { said.count - 2 } else { 0 }
+  no_longer_than(n - gone, more)
+  if n - gone + more > 4294967295 { error "RangeError: Invalid array length" }
+  let out = new_array(n - gone + more)
+  for i in 0 .. from { let v = get_at(o, i, o); push(out, v) }
+  for i in 0 .. more { push(out, said[i + 2]) }
+  for i in from + gone .. n { let v = get_at(o, i, o); push(out, v) }
   out
 }
 fn count_said(v: Value, most: Int): Int { let x = whole_of(v); if x < 0.0 { 0 } else { if x > real(most) { most } else { whole(x) } } }

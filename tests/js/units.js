@@ -15,3 +15,4 @@ for (let k = 0; k < 4000; k++) {
 console.log(s.length, wrong, sum, [...s].length, s.split('').length);
 for (let i = s.length - 1; i >= 0; i--) if (s.charCodeAt(i) !== units[i]) wrong++;
 console.log(wrong, s.replace(/😀/g, (x, at) => at % 10).length, s.search('🇫🇷'));
+const d = /(?<first>漢)(b)?(\d+)/dg.exec('😀a漢12 漢b3'); console.log(d.indices, d.indices.groups.first, /a/d.hasIndices, /a/.hasIndices, /a/d.flags, /a/.exec('a').indices);

@@ -38,7 +38,7 @@ fn pattern_made(source: String, flags: String): Pattern {
   for i in 0 .. f.length {
     let c = f[i]
     if find_byte("dgimsuvy", c, 0) < 0 or find_byte(f, c, i + 1) >= 0 { p.wrong = "Invalid flags supplied to RegExp constructor '{f}'"; return p; }
-    if c == 118 or c == 100 { p.wrong = "the flags d and v are not there yet"; return p; }
+    if c == 118 { p.wrong = "the flag v is not there yet"; return p; }
   }
   let t = source.bytes
   let groups = 1
@@ -954,6 +954,7 @@ native RegExp.prototype.get:ignoreCase(this) { if this == regexp_prototype { ret
 native RegExp.prototype.get:multiline(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "multiline").pattern.lines }
 native RegExp.prototype.get:dotAll(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "dotAll").pattern.all }
 native RegExp.prototype.get:sticky(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "sticky").pattern.sticky }
+native RegExp.prototype.get:hasIndices(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "hasIndices").pattern.indices }
 native RegExp.prototype.get:unicode(this) { if this == regexp_prototype { return Undefined; } regexp_in(this, "unicode").pattern.unicode }
 native RegExp.prototype.toString(this) {
   let source = text_of(get_key(this, name "source", this))
@@ -985,7 +986,25 @@ fn match_array(p: Pattern, s: String): Array {
   a.fields[1] = s
   let g = match_groups(p, a)
   a.fields[2] = g
+  if p.indices { let w = match_indices(p, s); define_key(a, name "indices", w, 7) }
   a
+}
+# Where each group begins and ends, with the flag d.
+fn match_indices(p: Pattern, s: String): Array {
+  let all = new_array(p.groups)
+  for i in 0 .. p.groups {
+    let from = matcher.slots[i * 2]
+    let to = matcher.slots[i * 2 + 1]
+    if from < 0 or to < 0 { push(all, Undefined) } else {
+      let two = new_array(2)
+      push(two, real(units_before(s, from)))
+      push(two, real(units_before(s, to)))
+      push(all, two)
+    }
+  }
+  let g = match_groups(p, all)
+  define_key(all, name "groups", g, 7)
+  all
 }
 fn match_groups(p: Pattern, a: Array): Value {
   if not has_names(p) { return Undefined; }

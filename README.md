@@ -20,7 +20,7 @@ an old space that is marked and swept). There is no Coil in the description, and
 ## What is not there yet
 
 Each of these says so as an error, and none is passed over: modules and dynamic `import`, `with`, `eval` that sees the
-names around it (it is as `(0, eval)`), the `d` and `v` flags of regular expressions, options of the `toLocale…`
+names around it (it is as `(0, eval)`), the `v` flag of regular expressions, options of the `toLocale…`
 functions and `Intl`, `normalize` of texts that are not ASCII, buffers that can be resized, `Atomics`.
 
 Different on purpose, for now: `WeakMap`, `WeakSet` and `WeakRef` keep what is in them alive; the names a script declares at its top are

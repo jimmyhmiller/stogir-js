@@ -1,0 +1,153 @@
+# Going through things: `for … of`, spreads and patterns. An Iterating is over an array, a text, a table
+# or whatever the program says how to go through. `how`: 0 the items of an array, 1 its places, 2 both; 3 to 5 the
+# same of a table; 6 a text; 7 an iterator of the program's, whose `next` is what is there by `over`.
+object Going { over: Value, next: Value, var at: Int, var done: Truth }
+
+fn iterating(over: Value, how: Int): Iterating = new Iterating { shape: iterating_shape, fields: array [Value; 0], more: none, over: over, at: 0, how: how }
+# Whether an array is gone through as it was from the start.
+fn plainly(v: Object, prototype: Object, way: Key): Truth {
+  if v.shape.proto != prototype { return false; }
+  let f = get_key(v, key_of_symbol(symbol_iterator), v)
+  if f is Native { f.name == way } else { false }
+}
+op Iterate(v)
+  | v: Array => { if plainly(v, array_prototype, name "Array.prototype.values") { iterating(v, 0) } else { gone_through(v) } }
+  | v: String => iterating(v, 6)
+  | => gone_through(v)
+fn gone_through(v: Value): Value {
+  if v is Undefined or v is Null { error "TypeError: {v} is not iterable" }
+  let f = get_key(v, key_of_symbol(symbol_iterator), v)
+  if not callable(f) { error "TypeError: {quietly(v)} is not iterable" }
+  let it = call0(f, v)
+  if it is Iterating { if it.shape == iterating_shape { return it; } }
+  if not (it is Object) { error "TypeError: Result of the Symbol.iterator method is not an object" }
+  let next = get_key(it, name "next", it)
+  new Going { over: it, next: next, at: 0, done: false }
+}
+# The next, or Unset where there is none.
+op Next(it)
+  | it: Iterating, it.how == 0, a = it.over, a: Array, i = it.at, i < a.count, v = a.items[i], not (v is none) => { it.at = i + 1; v }
+  | it: Iterating => next_of(it)
+  | it: Going => next_said(it)
+  | error "TypeError: this is not gone through (this is a mistake of the compiler)"
+op Going(v) | => not (v is Unset)
+# The same for a pattern, where there may be no more: undefined.
+op NextOr(it) | => { let v = next_of_any(it); if v is Unset { Undefined } else { v } }
+op RestIn(it) | => {
+  let a = new_array(4)
+  let v = next_of_any(it)
+  while not (v is Unset) { push(a, v); v = next_of_any(it) }
+  a
+}
+fn next_of_any(it: Value): Value {
+  if it is Iterating { return next_of(it); }
+  if it is Going { return next_said(it); }
+  error "TypeError: this is not gone through (this is a mistake of the compiler)"
+}
+fn next_said(g: Going): Value {
+  if g.done { return Unset; }
+  g.done = true
+  let r = call0(g.next, g.over)
+  if not (r is Object) { error "TypeError: Iterator result {quietly(r)} is not an object" }
+  let done = get_key(r, name "done", r)
+  if truth(done) { return Unset; }
+  let v = get_key(r, name "value", r)
+  g.done = false
+  v
+}
+fn next_of(it: Iterating): Value {
+  if it.at < 0 { return Unset; }
+  let i = it.at
+  let over = it.over
+  it.at = i + 1
+  if it.how < 3 {
+    if over is Object {
+      let n = length_of(over)
+      if i < n {
+        if it.how == 1 { return real(i); }
+        let v = get_at(over, i, over)
+        return if it.how == 0 { v } else { pair_of(real(i), v) };
+      }
+    }
+  }
+  if it.how >= 3 and it.how < 6 {
+    if over is Hash {
+      while i < over.count {
+        let k = over.keys[i]
+        if not (k is none) {
+          it.at = i + 1
+          return if it.how == 4 { k } else { if it.how == 3 { over.values[i] } else { pair_of(k, over.values[i]) } };
+        }
+        i = i + 1
+      }
+    }
+  }
+  if it.how == 6 {
+    let s = flat(over)
+    if i < s.bytes.length {
+      let long = width_at(s.bytes, i)
+      it.at = i + long
+      return if long == 1 { unit_text(s.bytes[i]) } else { string_of(cut(s.bytes, i, i + long)) };
+    }
+  }
+  it.at = -1
+  Unset
+}
+# It is left before its end.
+op Close(it)
+  | it: Iterating => it
+  | it: Going => {
+      if not it.done {
+        it.done = true
+        let f = get_key(it.over, name "return", it.over)
+        if callable(f) { call0(f, it.over) }
+      }
+      it
+    }
+  | error "TypeError: this is not gone through (this is a mistake of the compiler)"
+op Spread(a, v)
+  | a: Array => { spread_into(a, v); a }
+  | error "TypeError: only an array is made (this is a mistake of the compiler)"
+fn spread_into(a: Array, v: Value) {
+  if v is Array { if plainly(v, array_prototype, name "Array.prototype.values") { for i in 0 .. v.count { push(a, item(v, i)) } return; } }
+  let it = if is_string(v) { iterating(v, 6) } else { gone_through(v) }
+  let x = next_of_any(it)
+  while not (x is Unset) { push(a, x); x = next_of_any(it) }
+}
+op KeysThrough(v) | => keys_through(v)
+# The key at `i` of those there were, if the object still has it: Unset where there are no more, and Null
+# where it is gone.
+op KeyThrough(all, i, o)
+  | all: Array, i: Number => {
+      let at = whole(i)
+      if at >= all.count { Unset } else {
+        let k = item(all, at)
+        let to = object_of(o)
+        if has_key(to, key_of(k)) { k } else { Null }
+      }
+    }
+  | error "TypeError: this is not gone through (this is a mistake of the compiler)"
+
+fn length_of(o: Object): Int {
+  if o is Listed { return o.count; }
+  let v = get_key(o, name "length", o)
+  length_said(v)
+}
+fn length_said(v: Value): Int {
+  let x = whole_of(v)
+  if x <= 0.0 { return 0; }
+  if x > 9007199254740991.0 { return 9007199254740991; }
+  whole(x)
+}
+fn iterator_step(v: Value, done: Truth): Object {
+  let o = new Object { shape: object_shape, fields: array [Value; 2], more: none }
+  add_field(o, name "value", v, 7)
+  add_field(o, name "done", if done { True } else { False }, 7)
+  o
+}
+native ArrayIterator.prototype.next(this) {
+  if not (this is Iterating) { error "TypeError: next method called on incompatible receiver {quietly(this)}" }
+  let v = next_of(this)
+  if v is Unset { iterator_step(Undefined, true) } else { iterator_step(v, false) }
+}
+native Iterator.prototype.@iterator(this) = this

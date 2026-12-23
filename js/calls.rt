@@ -1,0 +1,51 @@
+# What calling does. Every function is given `this` first; and one that wants all it is called with
+# (`arguments`, or a rest) an array of that next.
+op Call(f, this, args...)
+  | f: Closure, per to = f.template, to.how < 2, not to.all => enter f(this, args... to to.arity else Undefined)
+  | f: Closure, per to = f.template, to.how < 2 => enter f(this, array_of(args), args... to to.arity else Undefined)
+  | f: Native, per c = f.code => c(this, args... at least f.arity - 1 else Undefined)
+  | => call_other(f, this, array_of(args))
+# The last is an array, of all it is called with.
+op CallAll(f, this, all) | all: Array => call_with(f, this, all)
+                         | error "TypeError: what is spread is in an array (this is a mistake of the compiler)"
+fn call_other(f: Value, this: Value, args: Array): Value {
+  if f is Bound { let all = joined_given(f, args); return call_with(f.target, f.receiver, all); }
+  if f is Closure {
+    let called = if f.template.name is Key { f.template.name.text } else { no_text }
+    error "TypeError: Class constructor {called} cannot be invoked without 'new'"
+  }
+  error "TypeError: {if f is Object { "object" } else { quietly(f) }} is not a function"
+}
+fn joined_given(f: Bound, args: Array): Array {
+  let all = new_array(f.given.room + args.count)
+  for i in 0 .. f.given.room { push(all, f.given[i]) }
+  for i in 0 .. args.count { push(all, item(args, i)) }
+  all
+}
+fn call_with(f: Value, this: Value, args: Array): Value {
+  # Holes are given as undefined.
+  let given = array [Value; args.count]
+  for i in 0 .. args.count { given[i] = item(args, i) }
+  again Call(f, this, given...)
+}
+fn call0(f: Value, this: Value): Value = again Call(f, this)
+fn call1(f: Value, this: Value, a: Value): Value = again Call(f, this, a)
+fn call2(f: Value, this: Value, a: Value, b: Value): Value = again Call(f, this, a, b)
+fn call3(f: Value, this: Value, a: Value, b: Value, c: Value): Value = again Call(f, this, a, b, c)
+fn call4(f: Value, this: Value, a: Value, b: Value, c: Value, d: Value): Value = again Call(f, this, a, b, c, d)
+
+# What a call of a method is of, where there is none.
+op Method(o, const n: Key, f)
+  | f: Function => f
+  | error "TypeError: {quietly(o)}.{n} is not a function"
+# The `arguments` of a function, and those from the `n`th on, of all it was given.
+op ArgumentsOf(all) | all: Array => {
+  let a = new Arguments { shape: arguments_shape, fields: array [Value; 0], more: none, items: array [Value?; all.count], count: 0 }
+  for i in 0 .. all.count { push(a, item(all, i)) }
+  a
+}                   | error "TypeError: what a function is given is in an array (this is a mistake of the compiler)"
+op RestOf(all, const n: Int) | all: Array => {
+  let a = new_array(if all.count > n { all.count - n } else { 0 })
+  for i in n .. all.count { push(a, item(all, i)) }
+  a
+}                            | error "TypeError: what a function is given is in an array (this is a mistake of the compiler)"

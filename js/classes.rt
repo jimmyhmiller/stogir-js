@@ -1,0 +1,141 @@
+# Making objects with functions. `new f(…)` is three steps: the object there is to be (`Instance`), what
+# calling the function on it gives (`Construct`), and which of the two that makes (`Chosen`). Where a class
+# extends another, the object is of the prototype of the one that is made, from the start; its
+# constructor has it only once `super(…)` is done.
+#
+# Where a class extends one of the runtime's (Error, Array, Map …), only that makes the object: until then
+# there is a `Making`, which says of what.
+object Making { of: Function }
+
+op Instance(f)
+  | f: Closure, per k = f.initial, k is Shape => new Object { shape: k, fields: array [Value; 4], more: none }
+  | => instance_for(f, f)
+# What `new f` makes, where `f` is or extends the class `at`.
+fn instance_for(at: Value, f: Value): Value {
+  if at is Closure {
+    if at.template.how == 1 { not_a_constructor(at) }
+    if at.template.how == 3 {
+      let parent = at.shape.proto
+      if parent is Function { return instance_for(parent, f); }
+      error "TypeError: Super constructor {quietly_object(parent)} of anonymous class is not a constructor"
+    }
+    let shape = initial_of(f)
+    return new Object { shape: shape, fields: array [Value; 4], more: none };
+  }
+  if at is Native {
+    if at.makes is none { not_a_constructor(at) }
+    if f is Function { return new Making { of: f }; }
+  }
+  if at is Bound { return Undefined; }
+  not_a_constructor(at)
+  Undefined
+}
+fn quietly_object(o: Object?): Bytes = if o is Object { quietly(o) } else { "null" }
+fn not_a_constructor(f: Value) { error "TypeError: {if f is Function { function_name(f) } else { quietly(f) }} is not a constructor" }
+fn function_name(f: Function): Bytes {
+  dress(f)
+  let at = own(f, name "name")
+  if at < 0 { return "anonymous"; }
+  let v = f.fields[at >> 4]
+  if is_string(v) { bytes_of(v) } else { "anonymous" }
+}
+# The shape of what `new f` makes.
+fn initial_of(f: Value): Shape {
+  if f is Closure { if f.initial is Shape { return f.initial; } }
+  let p = get_key(f, name "prototype", f)
+  let s = if p is Object { root(p) } else { object_shape }
+  if f is Closure { f.initial = s }
+  s
+}
+op Construct(f, o, args...)
+  | f: Closure, per to = f.template, not to.all => enter f(o, args... to to.arity else Undefined)
+  | f: Closure, per to = f.template => enter f(o, array_of(args), args... to to.arity else Undefined)
+  | => construct_other(f, o, array_of(args))
+op ConstructAll(f, o, all) | all: Array => construct_other(f, o, all)
+                           | error "TypeError: what is spread is in an array (this is a mistake of the compiler)"
+fn construct_other(f: Value, o: Value, args: Array): Value {
+  if f is Bound { let all = joined_given(f, args); return make_with(f.target, all); }
+  let given = array [Value; args.count]
+  for i in 0 .. args.count { given[i] = item(args, i) }
+  if f is Native {
+    if f.makes is Native {
+      let of = if o is Making { o.of } else { f }
+      let how = f.makes.code
+      return how(of, given... at least f.makes.arity - 1 else Undefined);
+    }
+  }
+  if f is Closure { return again Construct(f, o, given...); }
+  not_a_constructor(f)
+  Undefined
+}
+fn make_with(f: Value, args: Array): Value {
+  let o = instance_for(f, f)
+  let r = construct_other(f, o, args)
+  if r is Object { r } else { o }
+}
+op Chosen(r, o) | r: Object => r
+                | o: Making => error "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor"
+                | => o
+# Whether what is called on `this` is to have been made by `new`.
+op Made(o) | o: Object => o
+           | error "TypeError: Class constructor cannot be invoked without 'new'"
+
+# ---- classes ------------------------------------------------------------------------------------------------------------
+# A class is its constructor; `parent` is Unset where it extends nothing.
+op Class(f, parent)
+  | f: Closure => {
+      dress(f)
+      if not (parent is Unset) { extend(f, parent) }
+      f
+    }
+  | error "TypeError: a class is a function (this is a mistake of the compiler)"
+fn extend(f: Closure, parent: Value) {
+  let p = object_from(get_key(f, name "prototype", f))
+  if parent is Null { set_prototype(p, none); return; }
+  if not (parent is Function) { error "TypeError: Class extends value {quietly(parent)} is not a constructor or null" }
+  let from = get_key(parent, name "prototype", parent)
+  if not (from is Object or from is Null) { error "TypeError: Class extends value does not have valid prototype property {quietly(from)}" }
+  set_prototype(p, if from is Object { from } else { none })
+  set_prototype(f, parent)
+}
+fn object_from(v: Value): Object { if v is Object { return v; } error "TypeError: this is no object (this is a mistake of the runtime)" }
+op PrototypeOf(f) | => { let p = get_key(f, name "prototype", f); p }
+op Parent(f) | f: Object => { let p = f.shape.proto; if p is Object { p } else { Null } }
+             | error "TypeError: this is no object (this is a mistake of the compiler)"
+op Member(o, const n: Key, f) | o: Object => { define_key(o, n, f, 5); f }
+                              | error "TypeError: a member is of a class (this is a mistake of the compiler)"
+op MemberAt(o, k, f) | o: Object => { let key = key_of(k); named_for(f, key); define_key(o, key, f, 5); f }
+                     | error "TypeError: a member is of a class (this is a mistake of the compiler)"
+# `flags`: 4 in a class, 6 in an object.
+op Getter(o, k, f, const flags: Int) | o: Object => { let key = key_of(k); define_accessor(o, key, f, Unset, flags); f }
+                                     | error "TypeError: a getter is of an object (this is a mistake of the compiler)"
+op Setter(o, k, f, const flags: Int) | o: Object => { let key = key_of(k); define_accessor(o, key, Unset, f, flags); f }
+                                     | error "TypeError: a setter is of an object (this is a mistake of the compiler)"
+fn named_for(f: Value, k: Key) {
+  if f is Closure { if f.template.name is none { let called = if k.symbol is Symbol { string_of("[{symbol_text(k.symbol)}]") } else { k.text }; dress(f); define_key(f, name "name", called, 4) } }
+}
+op Named(f, k) | f: Closure => { let key = key_of(k); named_for(f, key); f }
+               | => f
+# The fields a class gives what it makes are made by a function of it, on the object.
+op FieldsMade(f, by) | f: Closure => { f.fields_made = by; f }
+                     | error "TypeError: a class is a function (this is a mistake of the compiler)"
+op Fields(f, o)
+  | f: Closure, m = f.fields_made, m is Undefined => o
+  | f: Closure => { let m = f.fields_made; call0(m, o); o }
+  | error "TypeError: a class is a function (this is a mistake of the compiler)"
+op GetSuper(home, k, this)
+  | home: Object => { let key = key_of(k); let p = home.shape.proto; if p is Object { get_key(p, key, this) } else { Undefined } }
+  | error "TypeError: super is of an object (this is a mistake of the compiler)"
+# What is private has a key of its own for each class, made as the class is.
+op PrivateName(const n: Key) | => new Symbol { description: n.text, key: none }
+op GetPrivate(o, k)
+  | o: Object, k: Symbol => { let key = key_of_symbol(k); if not has_key(o, key) { error "TypeError: Cannot read private member {symbol_text(k)} from an object whose class did not declare it" } get_key(o, key, o) }
+  | error "TypeError: Cannot read private member {quietly(k)} from an object whose class did not declare it"
+op AddPrivate(o, k, v)
+  | o: Object, k: Symbol => { let key = key_of_symbol(k); if own(o, key) >= 0 { error "TypeError: Cannot initialize {symbol_text(k)} twice on the same object" } define_key(o, key, v, 1); v }
+  | error "TypeError: a private member is of an object (this is a mistake of the compiler)"
+op SetPrivate(o, k, v)
+  | o: Object, k: Symbol => { let key = key_of_symbol(k); if not has_key(o, key) { error "TypeError: Cannot write private member {symbol_text(k)} to an object whose class did not declare it" } set_key(o, key, v); v }
+  | error "TypeError: Cannot write private member {quietly(k)} to an object whose class did not declare it"
+op HasPrivate(o, k) | o: Object, k: Symbol => has_key(o, key_of_symbol(k))
+                    | error "TypeError: Cannot use 'in' operator to search for '{quietly(k)}' in {quietly(o)}"

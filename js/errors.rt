@@ -1,0 +1,65 @@
+# Errors: any value may be thrown; what the runtime says is an Error of the sort its text begins with.
+raises(message) = error_said(message)
+fn error_said(message: Bytes): Value {
+  let colon = find_byte(message, 58, 0)
+  if colon > 0 {
+    let sort = error_sort(cut(message, 0, colon))
+    if sort is Object { return new_error(sort, string_of(cut(message, colon + 2, message.length))); }
+  }
+  new_error(error_sort_of(name "TypeError"), string_of(message))
+}
+kept error_sorts: Object = bare_object(rooted(none))
+fn error_sort(n: Bytes): Object? {
+  if n.length > 20 { return none; }
+  let k = name(n)
+  let at = own(error_sorts, k)
+  if at < 0 {
+    if k == name "TypeError" or k == name "RangeError" or k == name "ReferenceError" or k == name "SyntaxError" or k == name "EvalError" or k == name "URIError" { return error_sort_of(k); }
+    return none;
+  }
+  object_in(error_sorts.fields[at >> 4])
+}
+fn object_in(v: Value): Object? = if v is Object { v } else { none }
+fn error_sort_of(k: Key): Object {
+  let at = own(error_sorts, k)
+  if at >= 0 { return object_from(error_sorts.fields[at >> 4]); }
+  let p = new_object(error_prototype)
+  add_field(p, name "name", k.text, 5)
+  add_field(p, name "message", no_text, 5)
+  add_field(error_sorts, k, p, 7)
+  p
+}
+fn new_error(p: Object, message: Value): Error {
+  let e = new Error { shape: root(p), fields: array [Value; 2], more: none }
+  let sort = own_text(p, name "name")
+  add_field(e, name "stack", string_of("{sort}{if units_of(message) > 0 { ": " } else { "" }}{bytes_of(message)}{trace()}"), 5)
+  if not (message is Undefined) { add_field(e, name "message", message, 5) }
+  e
+}
+# What an object has by a name, as a text, without running anything.
+fn own_text(o: Object, k: Key): Bytes {
+  let at: Object? = o
+  while at is Object {
+    let found = own(at, k)
+    if found >= 0 { let v = at.fields[found >> 4]; return if is_string(v) { bytes_of(v) } else { "" }; }
+    at = at.shape.proto
+  }
+  ""
+}
+fn trace(): Bytes {
+  let t = ""
+  for level in 1 .. 11 { let line = line_at(level); if line > 0 { t = t + "\n    at {path_at(level)}:{line}" } }
+  t
+}
+uncaught(v) = "Uncaught:\n{if v is Error { own_text(v, name "stack") } else { shown_whole(v) }}"
+op Raised(v) | => error v
+
+errors {
+  at     "{path}:{line}\n\nSyntaxError: {message} '{token}'"
+  end    "{path}:{line}\n\nSyntaxError: Unexpected end of input"
+  bare   "{path}:{line}\n\nSyntaxError: {message}" for "Invalid or unexpected token", "missing ) after argument list", "missing ) after formal parameters", "Missing catch or finally after try", "Unterminated template literal"
+  frame  "    at {name} ({path}:{line})"
+  script "    at {path}:{line}"
+  status 1 1
+}
+limit calls 10000 error "RangeError: Maximum call stack size exceeded"

@@ -1,0 +1,618 @@
+# What a program has from the start: where each native function goes, and Object, Function, Math, Error,
+# Symbol, Boolean, Number and the functions of the whole program. The rest is in files of its own.
+#
+# A native function is called with `this` first. Its name says where it goes: `Math.floor`;
+# `Array.prototype.push`; `Map.prototype.get:size`, a getter; `…@iterator`, by a symbol; `new:Map`, what
+# `new Map` does, given what is made first; and `hidden.…`, that no program sees.
+op DefineNative(const n: Key, v) | => { define_native(n.text.bytes, v); v }
+op DefineRest() | => { define_rest(); Undefined }
+fn define_native(n: Bytes, v: Value) {
+  if matches_at(n, 0, "hidden.") { return; }
+  if matches_at(n, 0, "new:") {
+    let there = get_key(globals, name(cut(n, 4, n.length)), globals)
+    if there is Native and v is Native { there.makes = v; return; }
+    error "TypeError: new:… is of a function said before it (this is a mistake of the library)"
+  }
+  let to = globals
+  let from = 0
+  let dot = find_byte(n, 46, 0)
+  while dot >= 0 { to = library_part(to, cut(n, from, dot)); from = dot + 1; dot = find_byte(n, 46, from) }
+  let last = cut(n, from, n.length)
+  if matches_at(last, 0, "get:") {
+    let k = library_key(cut(last, 4, last.length))
+    define_accessor(to, k, v, Unset, 4)
+    return;
+  }
+  if matches_at(last, 0, "set:") { define_accessor(to, library_key(cut(last, 4, last.length)), Unset, v, 4); return; }
+  put_native(to, library_key(last), v)
+}
+fn library_key(n: Bytes): Key {
+  if n[0] != 64 { return name(n); }
+  let k = name(cut(n, 1, n.length))
+  if k == name "iterator" { return key_of_symbol(symbol_iterator); }
+  if k == name "asyncIterator" { return key_of_symbol(symbol_async_iterator); }
+  if k == name "hasInstance" { return key_of_symbol(symbol_has_instance); }
+  if k == name "toPrimitive" { return key_of_symbol(symbol_to_primitive); }
+  broken("a native function is by a symbol there is none of")
+  k
+}
+fn library_part(at: Object, n: Bytes): Object {
+  let k = name(n)
+  if n == "prototype" and at is Function {
+    let there = known_prototype(function_name(at))
+    if own(at, k) < 0 {
+      dress(at)
+      add_field(at, k, there, 0)
+      if own(there, name "constructor") < 0 { add_field(there, name "constructor", at, 5) }
+    }
+    return there;
+  }
+  let found = own(at, k)
+  if found >= 0 { return object_from(at.fields[found >> 4]); }
+  let made = if n == "ArrayIterator" or n == "Iterator" { holder(if n == "Iterator" { iterator_prototype } else { array_iterator_prototype }) } else { plain_object() }
+  if n == "ArrayIterator" or n == "Iterator" { return made; }
+  put_native(at, k, made)
+  made
+}
+# What stands for a class that no program names, whose prototype is `p`.
+fn holder(p: Object): Object { let o = plain_object(); add_field(o, name "prototype", p, 0); o }
+fn known_prototype(n: Bytes): Object {
+  if n == "Object" { return object_prototype; }
+  if n == "Function" { return function_prototype; }
+  if n == "Array" { return array_prototype; }
+  if n == "String" { return string_prototype; }
+  if n == "Number" { return number_prototype; }
+  if n == "Boolean" { return boolean_prototype; }
+  if n == "Symbol" { return symbol_prototype; }
+  if n == "Error" { return error_prototype; }
+  if n == "Map" { return map_prototype; }
+  if n == "Set" { return set_prototype; }
+  if n == "WeakMap" { return weakmap_prototype; }
+  if n == "WeakSet" { return weakset_prototype; }
+  if n == "Date" { return date_prototype; }
+  new_object(object_prototype)
+}
+fn define_rest() {
+  put_native(globals, name "globalThis", globals)
+  define_key(globals, name "undefined", Undefined, 0)
+  define_key(globals, name "NaN", 0.0 / 0.0, 0)
+  define_key(globals, name "Infinity", 1.0 / 0.0, 0)
+  let maths = object_from(get_key(globals, name "Math", globals))
+  define_key(maths, name "PI", 3.141592653589793, 0)
+  define_key(maths, name "E", 2.718281828459045, 0)
+  define_key(maths, name "LN2", 0.6931471805599453, 0)
+  define_key(maths, name "LN10", 2.302585092994046, 0)
+  define_key(maths, name "LOG2E", 1.4426950408889634, 0)
+  define_key(maths, name "LOG10E", 0.4342944819032518, 0)
+  define_key(maths, name "SQRT2", 1.4142135623730951, 0)
+  define_key(maths, name "SQRT1_2", 0.7071067811865476, 0)
+  define_key(maths, key_of_symbol(symbol_to_string_tag), string_of("Math"), 4)
+  let numbers = object_from(get_key(globals, name "Number", globals))
+  define_key(numbers, name "MAX_SAFE_INTEGER", 9007199254740991.0, 0)
+  define_key(numbers, name "MIN_SAFE_INTEGER", -9007199254740991.0, 0)
+  define_key(numbers, name "MAX_VALUE", number_of_text("1.7976931348623157e308"), 0)
+  define_key(numbers, name "MIN_VALUE", number_of_text("5e-324"), 0)
+  define_key(numbers, name "EPSILON", number_of_text("2.220446049250313e-16"), 0)
+  define_key(numbers, name "POSITIVE_INFINITY", 1.0 / 0.0, 0)
+  define_key(numbers, name "NEGATIVE_INFINITY", -1.0 / 0.0, 0)
+  define_key(numbers, name "NaN", 0.0 / 0.0, 0)
+  put_native(numbers, name "parseFloat", get_key(globals, name "parseFloat", globals))
+  put_native(numbers, name "parseInt", get_key(globals, name "parseInt", globals))
+  add_field(error_prototype, name "name", string_of("Error"), 5)
+  add_field(error_prototype, name "message", no_text, 5)
+  let error_class = object_from(get_key(globals, name "Error", globals))
+  for_each_error(error_class)
+  same_native(array_prototype, name "values", symbol_iterator)
+  same_native(map_prototype, name "entries", symbol_iterator)
+  same_native(set_prototype, name "values", symbol_iterator)
+  same_native(set_prototype, name "values", name_symbol("keys"))
+  define_key(map_prototype, key_of_symbol(symbol_to_string_tag), string_of("Map"), 4)
+  define_key(set_prototype, key_of_symbol(symbol_to_string_tag), string_of("Set"), 4)
+  define_key(array_iterator_prototype, key_of_symbol(symbol_to_string_tag), string_of("Array Iterator"), 4)
+}
+fn same_native(o: Object, k: Key, s: Symbol) { let v = get_key(o, k, o); put_native(o, key_of_symbol(s), v) }
+fn name_symbol(n: Bytes): Symbol { let s = new Symbol { description: string_of(n), key: none }; s.key = name(n); s }
+# The other classes of errors, each of which extends Error.
+fn for_each_error(base: Object) {
+  error_class(base, name "TypeError", native "hidden.TypeError", native "hidden.new_TypeError")
+  error_class(base, name "RangeError", native "hidden.RangeError", native "hidden.new_RangeError")
+  error_class(base, name "ReferenceError", native "hidden.ReferenceError", native "hidden.new_ReferenceError")
+  error_class(base, name "SyntaxError", native "hidden.SyntaxError", native "hidden.new_SyntaxError")
+  error_class(base, name "EvalError", native "hidden.EvalError", native "hidden.new_EvalError")
+  error_class(base, name "URIError", native "hidden.URIError", native "hidden.new_URIError")
+}
+fn error_class(base: Object, k: Key, f: Value, makes: Value) {
+  let c = object_from(f)
+  if c is Native and makes is Native { c.makes = makes }
+  dress(c_function(c))
+  let p = error_sort_of(k)
+  add_field(c, name "prototype", p, 0)
+  add_field(p, name "constructor", c, 5)
+  set_prototype(c, base)
+  put_native(globals, k, c)
+}
+fn c_function(o: Object): Function { if o is Function { return o; } error "TypeError: this is no function (this is a mistake of the library)" }
+native hidden.TypeError(this, message, options) = make_error(error_sort_of(name "TypeError"), message, options)
+native hidden.RangeError(this, message, options) = make_error(error_sort_of(name "RangeError"), message, options)
+native hidden.ReferenceError(this, message, options) = make_error(error_sort_of(name "ReferenceError"), message, options)
+native hidden.SyntaxError(this, message, options) = make_error(error_sort_of(name "SyntaxError"), message, options)
+native hidden.EvalError(this, message, options) = make_error(error_sort_of(name "EvalError"), message, options)
+native hidden.URIError(this, message, options) = make_error(error_sort_of(name "URIError"), message, options)
+native hidden.new_TypeError(of, message, options) = make_error(prototype_from(of), message, options)
+native hidden.new_RangeError(of, message, options) = make_error(prototype_from(of), message, options)
+native hidden.new_ReferenceError(of, message, options) = make_error(prototype_from(of), message, options)
+native hidden.new_SyntaxError(of, message, options) = make_error(prototype_from(of), message, options)
+native hidden.new_EvalError(of, message, options) = make_error(prototype_from(of), message, options)
+native hidden.new_URIError(of, message, options) = make_error(prototype_from(of), message, options)
+
+# ---- errors ------------------------------------------------------------------------------------------------------
+# The prototype of what `new of` makes.
+fn prototype_from(of: Value): Object {
+  let p = get_key(of, name "prototype", of)
+  if p is Object { p } else { object_prototype }
+}
+fn make_error(p: Object, message: Value, options: Value): Value {
+  let m = if message is Undefined { Undefined } else { text_of(message) }
+  let e = new_error(p, m)
+  if options is Object { if has_key(options, name "cause") { define_key(e, name "cause", get_key(options, name "cause", options), 5) } }
+  e
+}
+native Error(this, message, options) = make_error(error_prototype, message, options)
+native new:Error(of, message, options) = make_error(prototype_from(of), message, options)
+native Error.captureStackTrace(this, to) { if to is Object { define_key(to, name "stack", string_of("{own_text(to, name "name")}{trace()}"), 5) } Undefined }
+native Error.prototype.toString(this) {
+  if not (this is Object) { error "TypeError: Error.prototype.toString requires that 'this' be an Object" }
+  let n = get_key(this, name "name", this)
+  let called = if n is Undefined { string_of("Error") } else { text_of(n) }
+  let m = get_key(this, name "message", this)
+  let message = if m is Undefined { no_text } else { text_of(m) }
+  if called.units == 0 { return message; }
+  if message.units == 0 { return called; }
+  string_of("{called.bytes}: {message.bytes}")
+}
+
+# ---- Object ---------------------------------------------------------------------------------------------------------
+native Object(this, v) { if v is Undefined or v is Null { plain_object() } else { object_of(v) } }
+native new:Object(of, v) {
+  if v is Undefined or v is Null { return bare_object(root(prototype_from(of))); }
+  object_of(v)
+}
+native Object.keys(this, v) = keys_of(object_of(v), false, false)
+native Object.getOwnPropertyNames(this, v) = keys_of(object_of(v), true, false)
+native Object.getOwnPropertySymbols(this, v) = keys_of(object_of(v), true, true)
+native Object.values(this, v) {
+  let o = object_of(v)
+  let keys = keys_of(o, false, false)
+  let out = new_array(keys.count)
+  for i in 0 .. keys.count { let x = get_key(o, key_of(item(keys, i)), o); push(out, x) }
+  out
+}
+native Object.entries(this, v) {
+  let o = object_of(v)
+  let keys = keys_of(o, false, false)
+  let out = new_array(keys.count)
+  for i in 0 .. keys.count { let x = get_key(o, key_of(item(keys, i)), o); push(out, pair_of(item(keys, i), x)) }
+  out
+}
+native Object.fromEntries(this, v) {
+  let out = plain_object()
+  let all = new_array(4)
+  spread_into(all, v)
+  for i in 0 .. all.count {
+    let e = item(all, i)
+    let k = get_at(e, 0, e)
+    let x = get_at(e, 1, e)
+    let key = key_of(k)
+    define_key(out, key, x, 7)
+  }
+  out
+}
+native Object.assign(this, to, from...) {
+  let o = object_of(to)
+  for i in 0 .. from.count {
+    let v = from[i]
+    if not (v is Undefined or v is Null) {
+      let f = object_of(v)
+      for way in 0 .. 2 {
+        let keys = keys_of(f, false, way == 1)
+        for j in 0 .. keys.count { let k = key_of(item(keys, j)); let x = get_key(f, k, f); set_key(o, k, x) }
+      }
+    }
+  }
+  o
+}
+native Object.create(this, p, properties) {
+  if not (p is Object or p is Null) { error "TypeError: Object prototype may only be an Object or null: {quietly(p)}" }
+  let o = bare_object(root(if p is Object { p } else { none }))
+  if not (properties is Undefined) { define_all(o, properties) }
+  o
+}
+native Object.getPrototypeOf(this, v) = prototype_of(v)
+fn prototype_of(v: Value): Value {
+  if v is Object { let p = v.shape.proto; return if p is Object { p } else { Null }; }
+  if v is Undefined or v is Null { error "TypeError: Cannot convert undefined or null to object" }
+  prototype_for(v)
+}
+native Object.setPrototypeOf(this, o, p) {
+  if not (p is Object or p is Null) { error "TypeError: Object prototype may only be an Object or null: {quietly(p)}" }
+  if o is Object { set_prototype(o, if p is Object { p } else { none }) }
+  o
+}
+# What a description of a property says of one of its flags: 1 yes, 0 no, -1 nothing.
+fn said_flag(d: Object, k: Key): Int {
+  if not has_key(d, k) { return -1; }
+  let v = get_key(d, k, d)
+  if truth(v) { 1 } else { 0 }
+}
+fn define_described(o: Object, k: Key, d: Value) {
+  if not (d is Object) { error "TypeError: Property description must be an object: {quietly(d)}" }
+  let there = if k.index >= 0 { if has_own(o, k) { 7 } else { -1 } } else { own(o, k) }
+  let is_there = there >= 0
+  let was = if is_there { there & 15 } else { 0 }
+  if o is Array and k == name "length" { was = 1; is_there = true }
+  let writable = said_flag(d, name "writable")
+  let seen = said_flag(d, name "enumerable")
+  let changeable = said_flag(d, name "configurable")
+  let flags = (if seen == 1 or (seen < 0 and was & 2 != 0) { 2 } else { 0 }) + (if changeable == 1 or (changeable < 0 and was & 4 != 0) { 4 } else { 0 })
+  if is_there and was & 4 == 0 {
+    if changeable == 1 or (seen >= 0 and seen * 2 != was & 2) or (was & 9 == 0 and writable == 1) { error "TypeError: Cannot redefine property: {k}" }
+    if was & 9 == 0 and has_key(d, name "value") {
+      let v = get_key(d, name "value", d)
+      if not same_value(v, o.fields[there >> 4]) { error "TypeError: Cannot redefine property: {k}" }
+    }
+    if has_key(d, name "get") or has_key(d, name "set") { error "TypeError: Cannot redefine property: {k}" }
+  }
+  if has_key(d, name "get") or has_key(d, name "set") {
+    if has_key(d, name "value") or writable >= 0 { error "TypeError: Invalid property descriptor. Cannot both specify accessors and a value or writable attribute" }
+    let getter = if has_key(d, name "get") { get_key(d, name "get", d) } else { Unset }
+    let setter = if has_key(d, name "set") { get_key(d, name "set", d) } else { Unset }
+    if not (getter is Unset or getter is Undefined or callable(getter)) { error "TypeError: Getter must be a function: {quietly(getter)}" }
+    if not (setter is Unset or setter is Undefined or callable(setter)) { error "TypeError: Setter must be a function: {quietly(setter)}" }
+    define_accessor(o, k, getter, setter, flags)
+    return;
+  }
+  let says = has_key(d, name "value")
+  let v = if says { get_key(d, name "value", d) } else { Undefined }
+  if o is Array and k == name "length" { if says { set_length(o, v) } return; }
+  if is_there and was & 8 != 0 and not says and writable < 0 { change_flags(o, k, flags + 8); return; }
+  let written = flags + (if writable == 1 or (writable < 0 and was & 9 == 1) { 1 } else { 0 })
+  if is_there and not says and was & 8 == 0 { if k.index < 0 { change_flags(o, k, written) } return; }
+  define_key(o, k, v, written)
+}
+fn define_all(o: Object, properties: Value) {
+  let p = object_of(properties)
+  let keys = keys_of(p, false, false)
+  for i in 0 .. keys.count { let k = key_of(item(keys, i)); let d = get_key(p, k, p); define_described(o, k, d) }
+}
+native Object.defineProperty(this, o, k, d) {
+  if not (o is Object) { error "TypeError: Object.defineProperty called on non-object" }
+  let key = key_of(k)
+  define_described(o, key, d)
+  o
+}
+native Object.defineProperties(this, o, properties) {
+  if not (o is Object) { error "TypeError: Object.defineProperties called on non-object" }
+  define_all(o, properties)
+  o
+}
+fn description_of(o: Object, k: Key): Value {
+  if not has_own(o, k) { return Undefined; }
+  let v: Value = Undefined
+  let flags = 7
+  if k.index >= 0 { let x = own_at(o, k.index); if not (x is none) { v = x } if state_of(o) == 3 { flags = 2 } if v is Accessor { flags = flags + 8 } } else {
+    let found = own(o, k)
+    if found >= 0 { v = o.fields[found >> 4]; flags = found & 15 } else { v = get_key(o, k, o); flags = if o is Array { 1 } else { 0 } }
+  }
+  let d = plain_object()
+  if v is Accessor { set_named(d, name "get", v.getter); set_named(d, name "set", v.setter) } else {
+    set_named(d, name "value", v)
+    set_named(d, name "writable", if flags & 1 != 0 { True } else { False })
+  }
+  set_named(d, name "enumerable", if flags & 2 != 0 { True } else { False })
+  set_named(d, name "configurable", if flags & 4 != 0 { True } else { False })
+  d
+}
+native Object.getOwnPropertyDescriptor(this, v, k) { let o = object_of(v); let key = key_of(k); description_of(o, key) }
+native Object.getOwnPropertyDescriptors(this, v) {
+  let o = object_of(v)
+  let out = plain_object()
+  let keys = keys_of(o, true, false)
+  for i in 0 .. keys.count { let k = key_of(item(keys, i)); set_named(out, k, description_of(o, k)) }
+  out
+}
+fn hold_still(o: Object, state: Int) {
+  let m = more_of(o)
+  if m.state < state { m.state = state }
+  if state < 2 { return; }
+  let keys = keys_of(o, true, false)
+  for way in 0 .. 2 {
+    if way == 1 { keys = keys_of(o, true, true) }
+    for i in 0 .. keys.count {
+      let k = key_of(item(keys, i))
+      if k.index < 0 { let found = own(o, k); if found >= 0 { change_flags(o, k, if state == 3 and found & 8 == 0 { found & 2 } else { found & 11 }) } }
+    }
+  }
+}
+fn is_still(o: Object, state: Int): Truth {
+  if state_of(o) == 0 { return false; }
+  if state == 1 or state_of(o) >= state { return true; }
+  let keys = keys_of(o, true, false)
+  for i in 0 .. keys.count {
+    let k = key_of(item(keys, i))
+    if k.index >= 0 { return false; }
+    let found = own(o, k)
+    if found >= 0 { if found & 4 != 0 or (state == 3 and found & 9 == 1) { return false; } }
+  }
+  true
+}
+native Object.freeze(this, o) { if o is Object { hold_still(o, 3) } o }
+native Object.seal(this, o) { if o is Object { hold_still(o, 2) } o }
+native Object.preventExtensions(this, o) { if o is Object { hold_still(o, 1) } o }
+native Object.isFrozen(this, o) { if o is Object { is_still(o, 3) } else { true } }
+native Object.isSealed(this, o) { if o is Object { is_still(o, 2) } else { true } }
+native Object.isExtensible(this, o) { if o is Object { state_of(o) == 0 } else { false } }
+native Object.is(this, a, b) = same_value(a, b)
+native Object.hasOwn(this, v, k) { let o = object_of(v); let key = key_of(k); has_own(o, key) }
+native Object.prototype.hasOwnProperty(this, k) { let key = key_of(k); let o = object_of(this); has_own(o, key) }
+native Object.prototype.isPrototypeOf(this, v) {
+  if v is Object { let at = v.shape.proto; while at is Object { if at == this { return True; } at = at.shape.proto } }
+  False
+}
+native Object.prototype.propertyIsEnumerable(this, k) {
+  let key = key_of(k)
+  let o = object_of(this)
+  if key.index >= 0 { return has_own(o, key); }
+  let found = own(o, key)
+  found >= 0 and found & 2 != 0
+}
+native Object.prototype.valueOf(this) = object_of(this)
+native Object.prototype.toLocaleString(this) { let f = get_key(this, name "toString", this); call0(f, this) }
+native Object.prototype.toString(this) = string_of("[object {class_of(this)}]")
+fn class_of(v: Value): Bytes {
+  if v is Undefined { return "Undefined"; }
+  if v is Null { return "Null"; }
+  let o = object_of(v)
+  let tag = get_key(o, key_of_symbol(symbol_to_string_tag), v)
+  if is_string(tag) { return bytes_of(tag); }
+  if o is Array { return "Array"; }
+  if o is Function { return "Function"; }
+  if o is Error { return "Error"; }
+  if o is Date { return "Date"; }
+  if o is Arguments { return "Arguments"; }
+  if o is Boxed {
+    if is_string(o.value) { return "String"; }
+    if o.value is Number { return "Number"; }
+    if o.value is True or o.value is False { return "Boolean"; }
+  }
+  "Object"
+}
+native Object.prototype.get:__proto__(this) = prototype_of(this)
+native Object.prototype.set:__proto__(this, p) {
+  if this is Object { if p is Object { set_prototype(this, p) } if p is Null { set_prototype(this, none) } }
+  Undefined
+}
+
+# ---- Function ---------------------------------------------------------------------------------------------------------
+native Function(this, parts...) { error "EvalError: functions are not made of texts yet" }
+native Function.prototype.call(this, on, args...) = again Call(this, on, args...)
+native Function.prototype.apply(this, on, args) {
+  if args is Undefined or args is Null { return call0(this, on); }
+  call_with(this, on, listed(args))
+}
+fn listed(v: Value): Array {
+  if v is Array { return v; }
+  if not (v is Object) { error "TypeError: CreateListFromArrayLike called on non-object" }
+  let n = length_of(v)
+  let a = new_array(n)
+  for i in 0 .. n { let x = get_at(v, i, v); push(a, x) }
+  a
+}
+native Function.prototype.bind(this, on, args...) {
+  if not (this is Function) { error "TypeError: Bind must be called on a function" }
+  let given = array [Value; args.count]
+  for i in 0 .. args.count { given[i] = args[i] }
+  let b = new Bound { shape: opaque_root(this.shape.proto), fields: array [Value; 0], more: none, dressed: true, target: this, receiver: on, given: given }
+  let n = get_key(this, name "length", this)
+  let left = if n is Number { if n > real(args.count) { n - real(args.count) } else { 0.0 } } else { 0.0 }
+  add_field(b, name "length", left, 4)
+  add_field(b, name "name", string_of("bound {function_name(this)}"), 4)
+  b
+}
+native Function.prototype.toString(this) {
+  if not (this is Function) { error "TypeError: Function.prototype.toString requires that 'this' be a Function" }
+  string_of("function {function_name(this)}() \{ [native code] \}")
+}
+native Function.prototype.@hasInstance(this, v) = made_by(v, this)
+
+# ---- Symbol -------------------------------------------------------------------------------------------------------------
+native Symbol(this, description) = new Symbol { description: if description is Undefined { Undefined } else { text_of(description) }, key: none }
+native Symbol.get:iterator(this) = symbol_iterator
+native Symbol.get:asyncIterator(this) = symbol_async_iterator
+native Symbol.get:hasInstance(this) = symbol_has_instance
+native Symbol.get:toPrimitive(this) = symbol_to_primitive
+native Symbol.get:toStringTag(this) = symbol_to_string_tag
+native Symbol.get:species(this) = symbol_species
+kept symbols_for: Hash = new_hash()
+native Symbol.for(this, k) {
+  let t = text_of(k)
+  let there = hash_get(symbols_for, t)
+  if there is Symbol { return there; }
+  let s = new Symbol { description: t, key: none }
+  hash_put(symbols_for, t, s)
+  s
+}
+fn symbol_in(v: Value): Symbol {
+  if v is Symbol { return v; }
+  if v is Boxed { if v.value is Symbol { return v.value; } }
+  error "TypeError: this is not a symbol"
+}
+native Symbol.prototype.toString(this) = string_of("Symbol({symbol_text(symbol_in(this))})")
+native Symbol.prototype.valueOf(this) = symbol_in(this)
+native Symbol.prototype.get:description(this) = symbol_in(this).description
+
+# ---- Boolean and Number ----------------------------------------------------------------------------------------------------
+native Boolean(this, v) = truth(v)
+native new:Boolean(of, v) = boxed(of, if truth(v) { True } else { False })
+fn boxed(of: Value, v: Value): Value = new Boxed { shape: root(prototype_from(of)), fields: array [Value; 0], more: none, value: v }
+fn boolean_in(v: Value): Value {
+  if v is True or v is False { return v; }
+  if v is Boxed { if v.value is True or v.value is False { return v.value; } }
+  error "TypeError: this is not a boolean"
+}
+native Boolean.prototype.toString(this) = text_of(boolean_in(this))
+native Boolean.prototype.valueOf(this) = boolean_in(this)
+native Number(this, args...) { if args.count == 0 { 0.0 } else { number_of(args[0]) } }
+native new:Number(of, args...) { let x = if args.count == 0 { 0.0 } else { number_of(args[0]) }; boxed(of, x) }
+fn number_in(v: Value): Float {
+  if v is Number { return v; }
+  if v is Boxed { if v.value is Number { return v.value; } }
+  error "TypeError: this is not a number"
+}
+native Number.prototype.valueOf(this) = number_in(this)
+native Number.prototype.toString(this, base) {
+  let x = number_in(this)
+  let b = if base is Undefined { 10.0 } else { whole_of(base) }
+  if b < 2.0 or b > 36.0 { error "RangeError: toString() radix must be between 2 and 36" }
+  if b == 10.0 { number_string(x) } else { string_of(in_base(x, whole(b))) }
+}
+native Number.prototype.toLocaleString(this) {
+  let x = number_in(this)
+  let t = number_bytes(number_floor((if x < 0.0 { -x } else { x }) * 1000.0 + 0.5) / 1000.0)
+  let dot = find_byte(t, 46, 0)
+  let n = if dot < 0 { t.length } else { dot }
+  let out = new_text()
+  if x < 0.0 { write_byte(out, 45) }
+  for i in 0 .. n { if i > 0 and (n - i) % 3 == 0 { write_byte(out, 44) } write_byte(out, t[i]) }
+  write(out, cut(t, n, t.length))
+  written(out)
+}
+native Number.prototype.toFixed(this, digits) {
+  let x = number_in(this)
+  let d = whole_of(digits)
+  if d < 0.0 or d > 100.0 { error "RangeError: toFixed() digits argument must be between 0 and 100" }
+  if x >= 1000000000000000000000.0 or x <= -1000000000000000000000.0 or x != x { return number_string(x); }
+  let t = written_number("%.{whole(d)}f", halved_up(x, whole(d)))
+  string_of(if t[0] == 45 and x == 0.0 { cut(t, 1, t.length) } else { t })
+}
+# C goes to an even digit where a number is just between two; JavaScript to the greater.
+fn halved_up(x: Float, digits: Int): Float {
+  if digits > 15 { return x; }
+  let scaled = x * number_pow(10.0, real(digits))
+  let low = number_floor(scaled)
+  if scaled - low == 0.5 { if number_fmod(low, 2.0) == 0.0 { return (low + 1.0) / number_pow(10.0, real(digits)); } }
+  x
+}
+native Number.prototype.toPrecision(this, digits) {
+  let x = number_in(this)
+  if digits is Undefined { return number_string(x); }
+  let p = whole(whole_of(digits))
+  if x != x or infinite(x) { return number_string(x); }
+  if p < 1 or p > 100 { error "RangeError: toPrecision() argument must be between 1 and 100" }
+  let t = written_number("%.{p - 1}e", x)
+  let e = find_byte(t, 101, 0)
+  let power = 0
+  for i in e + 2 .. t.length { power = power * 10 + t[i] - 48 }
+  if t[e + 1] == 45 { power = -power }
+  if power < -6 or power >= p { return string_of("{cut(t, 0, e)}e{if power < 0 { "-" } else { "+" }}{if power < 0 { -power } else { power }}"); }
+  string_of(written_number("%.{p - 1 - power}f", x))
+}
+native Number.prototype.toExponential(this, digits) {
+  let x = number_in(this)
+  if x != x or infinite(x) { return number_string(x); }
+  let t = ""
+  if digits is Undefined {
+    let n = 0
+    t = written_number("%.{n}e", x)
+    while not said_same(t, x) { n = n + 1; t = written_number("%.{n}e", x) }
+  } else { let d = whole(whole_of(digits)); t = written_number("%.{d}e", x) }
+  let e = find_byte(t, 101, 0)
+  let at = e + 2
+  while at < t.length - 1 and t[at] == 48 { at = at + 1 }
+  string_of("{cut(t, 0, e + 2)}{cut(t, at, t.length)}")
+}
+native Number.isInteger(this, v) { if v is Number { is_whole(v) } else { false } }
+native Number.isSafeInteger(this, v) { if v is Number { is_whole(v) and v <= 9007199254740991.0 and v >= -9007199254740991.0 } else { false } }
+native Number.isFinite(this, v) { if v is Number { v - v == 0.0 } else { false } }
+native Number.isNaN(this, v) { if v is Number { v != v } else { false } }
+native isNaN(this, v) { let x = number_of(v); x != x }
+native isFinite(this, v) { let x = number_of(v); x - x == 0.0 }
+native parseFloat(this, v) {
+  let s = text_of(v)
+  let from = trimmed_from(s.bytes)
+  let t = cut(s.bytes, from, s.bytes.length)
+  let n = decimal_length(t)
+  if n == 0 { 0.0 / 0.0 } else { decimal_said(cut(t, 0, n)) }
+}
+native parseInt(this, v, base) {
+  let s = text_of(v)
+  let b = int32(number_of(base))
+  let t = s.bytes
+  let i = trimmed_from(t)
+  let minus = false
+  if i < t.length { if t[i] == 45 { minus = true; i = i + 1 } else { if t[i] == 43 { i = i + 1 } } }
+  if b == 0 or b == 16 { if i + 1 < t.length { if t[i] == 48 and (t[i + 1] == 120 or t[i + 1] == 88) { i = i + 2; b = 16 } } }
+  if b == 0 { b = 10 }
+  if b < 2 or b > 36 { return 0.0 / 0.0; }
+  let from = i
+  let x = 0.0
+  while i < t.length and digit_of(if i < t.length { t[i] } else { 0 }) < b { x = x * real(b) + real(digit_of(t[i])); i = i + 1 }
+  if i == from { return 0.0 / 0.0; }
+  if b == 10 and i - from > 15 { let y = number_said(cut(t, from, i)); if y is Number { x = y } }
+  if minus { -x } else { x }
+}
+
+# ---- Math ------------------------------------------------------------------------------------------------------------------
+native Math.floor(this, v) { if v is Number { number_floor(v) } else { number_floor(number_of(v)) } }
+native Math.ceil(this, v) = number_ceil(number_of(v))
+native Math.round(this, v) { let x = number_of(v); if x != x or is_whole(x) or infinite(x) { x } else { if x < 0.0 and x >= -0.5 { -0.0 } else { let r = number_floor(x); if x - r >= 0.5 { r + 1.0 } else { r } } } }
+native Math.trunc(this, v) { let x = number_of(v); if x < 0.0 { number_ceil(x) } else { number_floor(x) } }
+native Math.fround(this, v) { error "TypeError: Math.fround is not there yet" }
+native Math.sign(this, v) { let x = number_of(v); if x > 0.0 { 1.0 } else { if x < 0.0 { -1.0 } else { x } } }
+native Math.abs(this, v) { let x = number_of(v); if x < 0.0 { -x } else { if x == 0.0 { 0.0 } else { x } } }
+native Math.sqrt(this, v) { if v is Number { number_sqrt(v) } else { number_sqrt(number_of(v)) } }
+native Math.cbrt(this, v) { let x = number_of(v); let r = number_pow(if x < 0.0 { -x } else { x }, 1.0 / 3.0); let near_one = number_floor(r + 0.5); let y = if near_one * near_one * near_one == (if x < 0.0 { -x } else { x }) { near_one } else { r }; if x < 0.0 { -y } else { if x == 0.0 { x } else { y } } }
+native Math.sin(this, v) = number_sin(number_of(v))
+native Math.cos(this, v) = number_cos(number_of(v))
+native Math.tan(this, v) = number_tan(number_of(v))
+native Math.asin(this, v) = number_asin(number_of(v))
+native Math.acos(this, v) = number_acos(number_of(v))
+native Math.atan(this, v) = number_atan(number_of(v))
+native Math.sinh(this, v) = number_sinh(number_of(v))
+native Math.cosh(this, v) = number_cosh(number_of(v))
+native Math.tanh(this, v) = number_tanh(number_of(v))
+native Math.exp(this, v) = number_exp(number_of(v))
+native Math.log(this, v) = number_log(number_of(v))
+native Math.log10(this, v) = number_log10(number_of(v))
+native Math.log2(this, v) {
+  let x = number_of(v)
+  let y = number_log(x) / 0.6931471805599453
+  let r = number_floor(y + 0.5)
+  if number_pow(2.0, r) == x { r } else { y }
+}
+native Math.log1p(this, v) { let x = number_of(v); let u = 1.0 + x; if u == 1.0 { x } else { number_log(u) * x / (u - 1.0) } }
+native Math.expm1(this, v) { let x = number_of(v); let u = number_exp(x); if u == 1.0 { x } else { if u - 1.0 == -1.0 { -1.0 } else { (u - 1.0) * x / number_log(u) } } }
+native Math.pow(this, a, b) { let x = number_of(a); let y = number_of(b); power(x, y) }
+native Math.atan2(this, a, b) { let x = number_of(a); let y = number_of(b); number_atan2(x, y) }
+native Math.hypot(this, args...) { let sum = 0.0; for i in 0 .. args.count { let x = number_of(args[i]); sum = sum + x * x } number_sqrt(sum) }
+native Math.imul(this, a, b) { let x = number_of(a); let y = number_of(b); real(wrapped(int32(x) * int32(y))) }
+native Math.clz32(this, v) { let x = uint32(number_of(v)); let n = 0; while n < 32 and x & 2147483648 == 0 { x = (x << 1) + 1; n = n + 1 } real(n) }
+native Math.random(this) = random()
+native Math.max(this, args...) {
+  let most = -1.0 / 0.0
+  for i in 0 .. args.count { let x = number_of(args[i]); if x != x { most = x } if x > most or (x == 0.0 and most == 0.0 and 1.0 / x > 0.0) { most = x } }
+  most
+}
+native Math.min(this, args...) {
+  let least = 1.0 / 0.0
+  for i in 0 .. args.count { let x = number_of(args[i]); if x != x { least = x } if x < least or (x == 0.0 and least == 0.0 and 1.0 / x < 0.0) { least = x } }
+  least
+}
+
+# ---- the program --------------------------------------------------------------------------------------------------------------
+native print(this, args...) { print_all(args); Undefined }
+native console.log(this, args...) { print_all(args); Undefined }
+native console.info(this, args...) { print_all(args); Undefined }
+native performance.now(this) = seconds() * 1000.0
+native Date.now(this) = number_floor(seconds_since_1970() * 1000.0)
+native gc(this) { collect_now(); Undefined }
+native eval(this, v) { if is_string(v) { error "EvalError: eval is not there yet" } v }

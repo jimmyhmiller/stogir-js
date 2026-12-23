@@ -1,0 +1,31 @@
+;;; js [--bytecode | --compiled] [--stress] [--soon] [--heap] FILE: runs a JavaScript program, as the
+;;; description of the language (js/) says: as bytecode, and as compiled code once a function is entered
+;;; often; or as bytecode alone, or compiled code alone. With --stress, it collects at every chance there is;
+;;; with --soon, it makes better code as soon as it can; with --heap, it says after how many times it
+;;; collected, and how many bytes are in use.
+(module stogir-js.tools.js)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.fs" :as fs)
+(import "coil.string" :as str)
+(import "coil.result" :use [Ok Err])
+(import "js" :as js)
+(import "stogir-runtime.engine.program" :as program)
+(import "stogir-runtime.engine.heap" :as heap)
+
+(defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
+  (when (< argc 2) (panic "Usage: js [--bytecode | --compiled] [--stress] [--soon] [--heap] FILE"))
+  (let [path (str/from-cstr (load (index argv (- (cast i64 argc) 1)))) (mut way) program/TIERS (mut report) false]
+    (for [i (range 1 (- (cast i64 argc) 1))]
+      (let [flag (str/from-cstr (load (index argv i)))]
+        (cond (= flag "--bytecode") (set! way program/BYTECODE)
+              (= flag "--compiled") (set! way program/COMPILED)
+              (= flag "--stress") (heap/stress!)
+              (= flag "--heap") (set! report true)
+              (= flag "--soon") (program/soon!)
+              :else (panic "Usage: js [--bytecode | --compiled] [--stress] [--soon] [--heap] FILE"))))
+    (match (fs/read-file (malloc-allocator) path)
+      (Ok [bytes] (let [status (js/run-program path (cast String bytes) way)]
+                   (when report
+                     (let [h (heap/heap)] (eprintln "{} collections, {} of them major, {} bytes in use, {} in pages" (.minors h) (.majors h) (heap/used) (heap/chunked))))
+                   status))
+      (Err [_] (do (eprintln "Could not open file \"{}\"." path) 74)))))

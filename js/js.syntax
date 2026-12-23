@@ -35,8 +35,8 @@ Statement = Block
           | @return(@keyword('return') (!Newline !(";" | "}" | End) Expression)?) Semi
           | @throw('throw' !Newline Expression) Semi
           | Try
-          | @switch('switch' GroupOpens Expression GroupCloses BlockOpens Case* BlockEnds)
-          | @with(@keyword('with') GroupOpens Expression GroupCloses Statement)
+          | @switch('switch' GroupOpens Expression GroupCloses BlockOpens @cases(Case*) BlockEnds)
+          | @withobject(@keyword('with') GroupOpens Expression GroupCloses Statement)
           | @debugger('debugger') Semi
           | @labelled(Label ':' (@function('function' !"*" BindName Function) | Statement))
           | @expression(!('function' | 'class') Expression) Semi;
@@ -46,8 +46,8 @@ Try       = @try('try' TryBlock (@catch('catch' ('(' Target GroupCloses)? TryBlo
                                | @catch('catch' ('(' Target GroupCloses)? TryBlock)
                                | @finally('finally' TryBlock) | NoHandler));
 TryBlock  = BlockOpens @block((!"}" !End Item)*) BlockEnds;
-Case      = @case('case' Expression ColonHere @block((!CaseEnds Item)*))
-          | @default('default' ColonHere @block((!CaseEnds Item)*));
+Case      = @case('case' Expression ColonHere @arm((!CaseEnds Item)*))
+          | @otherwise('default' ColonHere @arm((!CaseEnds Item)*));
 CaseEnds  = 'case' | 'default' | "}" | End;
 For       = 'for' (@forawait('await' '(' Left 'of' Assign GroupCloses Statement)
                  | GroupOpens (@forin(Left 'in' Expression GroupCloses Statement)
@@ -74,7 +74,8 @@ Params    = (Param (',' Param)* ','?)?;
 Param     = @rest('...' Target) | @default(Target '=' !"=" Assign) | Target;
 Arrow     = @code(@params('(' Params ')' | BindName) !Newline '=>' ArrowBody);
 ArrowBody = @body('{' (!"}" !End Item)* BodyEnds) | @gives(!"{" Assign);
-Class     = @heritage(('extends' Suffixed)?) @members(BlockOpens Member* BlockEnds);
+# What its constructor does, where none is written: nothing, or what that of the class it extends does.
+Class     = (@heritage('extends' Suffixed) | @alone("")) @members(@params("") BlockOpens Member* BlockEnds) @unwritten(@code(@params("") @body("")) @passing(@params("")));
 Member    = ';'
           | @static_block('static' '{' @code(@params("") @body((!"}" !End Item)*)) BlockEnds)
           | @static('static' !("=" | "(" | ";" | "}") Property) | Property;
@@ -135,9 +136,9 @@ Suffix    = Args | Index | "." !"." Space Get | @tagged(Template);
 Args      = @args('(' (!")" Argument (',' !")" Argument)* ','?)? ArgsClose);
 Argument  = @spread('...' Expected) | Assign;
 Index     = @index('[' Expression IndexCloses);
-Get       = @getprivate("#" NameText) Space | @get(FieldName);
+Get       = @getprivate("#" NameText) Space | FieldName;
 New       = @newtarget('new' '.' 'target')
-          | @new('new' @chain((New | Primary) (Index | "." !"." Space Get | @tagged(Template))*) (Args | @args("")));
+          | @made('new' @chain((New | Primary) (Index | "." !"." Space Get | @tagged(Template))*) (Args | @args("")));
 
 Primary   = @async_generator_lambda('async' !Newline 'function' '*' @lambdaname(BindName?) Function)
           | @async_lambda('async' !Newline 'function' @lambdaname(BindName?) Function)
@@ -176,7 +177,7 @@ Reserved  = ("break" | "case" | "catch" | "class" | "const" | "continue" | "debu
            | "export" | "extends" | "false" | "finally" | "for" | "function" | "if" | "import" | "instanceof" | "in" | "new" | "null"
            | "return" | "super" | "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with") !Word;
 
-FieldName    "Unexpected token"  = NameText Space;
+FieldName    "Unexpected token"  = @get(NameText) Space;
 ProgramEnds  "Unexpected token"  = End;
 BlockOpens   "Unexpected token"  = '{';
 BlockEnds    "Unexpected token"  = '}';

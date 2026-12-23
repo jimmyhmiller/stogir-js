@@ -1,0 +1,25 @@
+# JavaScript: its values and operations, its grammar, what the grammar's nodes mean, and its library.
+language js
+use "values.rt"
+use "shapes.rt"
+use "strings.rt"
+use "numbers.rt"
+use "convert.rt"
+use "properties.rt"
+use "operators.rt"
+use "calls.rt"
+use "classes.rt"
+use "errors.rt"
+use "iterate.rt"
+use "library.rt"
+use "arrays.rt"
+use "texts.rt"
+use "collections.rt"
+use "show.rt"
+use "json.rt"
+use "../../stogir-runtime/.worktrees/js-next/std/given.rt"
+grammar "js.syntax"
+meaning "meaning.rt"
+tokens Token
+behind Newline
+throws

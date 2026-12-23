@@ -6,3 +6,9 @@ source-roots = ["tools", "tests"]
 
 [dependencies]
 stogir-runtime = { path = "../stogir-runtime/.worktrees/js-next" }
+
+[readers]
+".language" = "stogir-runtime.lang.reader/reader"
+
+[modules]
+"js" = "js/js.language"

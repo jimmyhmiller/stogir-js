@@ -1,0 +1,313 @@
+# Texts, and the keys they are.
+
+# ---- bytes ------------------------------------------------------------------------------------------
+# From byte `from` up to `to`, which is no part of it.
+fn cut(t: Bytes, from: Int, to: Int): Bytes {
+  if from >= to { return ""; }
+  if from == 0 and to == t.length { return t; }
+  let out = bytes_new(to - from)
+  bytes_copy(out, 0, t, from, to - from)
+  out
+}
+fn find_byte(t: Bytes, byte: Int, from: Int): Int {
+  let i = from
+  while i < t.length { if t[i] == byte { return i; } i = i + 1 }
+  -1
+}
+fn matches_at(t: Bytes, at: Int, what: Bytes): Truth {
+  if at < 0 or at + what.length > t.length { return false; }
+  for i in 0 .. what.length { if t[at + i] != what[i] { return false; } }
+  true
+}
+fn find_bytes(t: Bytes, what: Bytes, from: Int): Int {
+  if what.length == 0 { return from; }
+  let first = what[0]
+  let i = from
+  while i + what.length <= t.length {
+    if t[i] == first { if matches_at(t, i, what) { return i; } }
+    i = i + 1
+  }
+  -1
+}
+# A text that grows as it is written.
+object Text { var bytes: Bytes, var count: Int }
+fn new_text(): Text = new Text { bytes: bytes_new(32), count: 0 }
+fn room_for(t: Text, more: Int) {
+  if t.count + more > t.bytes.length {
+    let to = bytes_new((t.count + more) * 2)
+    bytes_copy(to, 0, t.bytes, 0, t.count)
+    t.bytes = to
+  }
+}
+fn write(t: Text, b: Bytes) { room_for(t, b.length); bytes_copy(t.bytes, t.count, b, 0, b.length); t.count = t.count + b.length }
+fn write_byte(t: Text, b: Int) { room_for(t, 1); bytes_put(t.bytes, t.count, b); t.count = t.count + 1 }
+fn written_bytes(t: Text): Bytes = cut(t.bytes, 0, t.count)
+fn written(t: Text): String = string_of(written_bytes(t))
+# One character by its number, in UTF-8; and one of UTF-16's units, which joins the first half of a pair
+# that is just before it.
+fn write_point(t: Text, c: Int) {
+  if c < 128 { write_byte(t, c); return; }
+  if c < 2048 { write_byte(t, 192 + (c >> 6)); write_byte(t, 128 + (c & 63)); return; }
+  if c < 65536 { write_byte(t, 224 + (c >> 12)); write_byte(t, 128 + ((c >> 6) & 63)); write_byte(t, 128 + (c & 63)); return; }
+  write_byte(t, 240 + (c >> 18)); write_byte(t, 128 + ((c >> 12) & 63)); write_byte(t, 128 + ((c >> 6) & 63)); write_byte(t, 128 + (c & 63))
+}
+fn write_unit(t: Text, u: Int) {
+  if u >= 56320 and u < 57344 and t.count >= 3 {
+    let high = half_at(t.bytes, t.count - 3)
+    if high >= 55296 and high < 56320 {
+      t.count = t.count - 3
+      write_point(t, 65536 + ((high - 55296) << 10) + (u - 56320))
+      return;
+    }
+  }
+  write_point(t, u)
+}
+# The half of a pair whose three bytes are there, or 0.
+fn half_at(b: Bytes, at: Int): Int {
+  if b[at] != 237 { return 0; }
+  if b[at + 1] < 160 { return 0; }
+  53248 + ((b[at + 1] & 63) << 6) + (b[at + 2] & 63)
+}
+
+# ---- texts --------------------------------------------------------------------------------------------
+fn units_in(b: Bytes): Int {
+  let n = 0
+  for i in 0 .. b.length { let c = b[i]; if c < 128 or c >= 192 { n = n + (if c >= 240 { 2 } else { 1 }) } }
+  n
+}
+fn string_of(b: Bytes): String = new String { bytes: b, units: units_in(b), hash: 0, key: none }
+fn string_with(b: Bytes, units: Int): String = new String { bytes: b, units: units, hash: 0, key: none }
+kept no_text: String = string_of("")
+kept single: Singles = new Singles { of: array [String?; 128] }
+object Singles { of: [String?] }
+fn is_ascii(s: String): Truth = s.units == s.bytes.length
+fn is_string(v: Value): Truth = v is String or v is Rope
+fn units_of(v: Value): Int { if v is String { return v.units; } if v is Rope { return v.units; } 0 }
+fn size_of(v: Value): Int { if v is String { return v.bytes.length; } if v is Rope { return v.size; } 0 }
+# A mistake of the runtime itself ends the program there, whatever it catches.
+fn broken(what: Bytes) { print("the JavaScript runtime is broken: {what}\n"); end_program(70) }
+# The text a String or a Rope is, in one piece.
+fn flat(v: Value): String {
+  if v is String { return v; }
+  if v is Rope { if v.flat is String { return v.flat; } return flattened(v); }
+  broken("text wanted of what is none")
+  no_text
+}
+fn bytes_of(v: Value): Bytes = flat(v).bytes
+fn flattened(r: Rope): String {
+  let out = bytes_new(r.size)
+  let at = r.size
+  let waiting = array [Value; 16]
+  let n = 1
+  waiting[0] = r
+  while n > 0 {
+    n = n - 1
+    let v = waiting[n]
+    if v is Rope { if v.flat is String { v = v.flat } }
+    if v is String { at = at - v.bytes.length; bytes_copy(out, at, v.bytes, 0, v.bytes.length) } else {
+      if v is Rope {
+        if n + 2 > waiting.room { waiting = grown(waiting, waiting.room * 2) }
+        waiting[n] = v.left
+        waiting[n + 1] = v.right
+        n = n + 2
+      }
+    }
+  }
+  let s = string_with(out, r.units)
+  r.flat = s
+  r.left = Undefined
+  r.right = Undefined
+  s
+}
+fn ends_in_half(b: Bytes): Truth = b.length >= 3 and half_at(b, b.length - 3) >= 55296 and half_at(b, b.length - 3) < 56320
+fn begins_with_half(b: Bytes): Truth = b.length >= 3 and half_at(b, 0) >= 56320
+fn concat(a: Value, b: Value): Value {
+  let n = size_of(a)
+  let m = size_of(b)
+  if n == 0 { return b; }
+  if m == 0 { return a; }
+  let short = n + m < 24
+  # Two halves that come together are one character.
+  if b is String { if begins_with_half(b.bytes) { short = true } }
+  if short {
+    let x = flat(a)
+    let y = flat(b)
+    if ends_in_half(x.bytes) and begins_with_half(y.bytes) {
+      let t = new_text()
+      write(t, cut(x.bytes, 0, x.bytes.length - 3))
+      write_unit(t, half_at(x.bytes, x.bytes.length - 3))
+      write_unit(t, half_at(y.bytes, 0))
+      write(t, cut(y.bytes, 3, y.bytes.length))
+      return written(t);
+    }
+    return string_with(x.bytes + y.bytes, x.units + y.units);
+  }
+  new Rope { left: a, right: b, units: units_of(a) + units_of(b), size: n + m, flat: none }
+}
+
+# ---- by UTF-16's units ----------------------------------------------------------------------------------
+# Of a text that is not ASCII, where in its bytes the `i`th unit is: that of the character it is half of.
+fn byte_at(s: String, i: Int): Int {
+  if is_ascii(s) { return i; }
+  let at = 0
+  let n = 0
+  while at < s.bytes.length {
+    let long = width_at(s.bytes, at)
+    let units = if long == 4 { 2 } else { 1 }
+    if n + units > i { return at; }
+    n = n + units
+    at = at + long
+  }
+  at
+}
+fn width_at(b: Bytes, at: Int): Int {
+  let c = b[at]
+  if c < 128 { return 1; }
+  if c < 224 { return 2; }
+  if c < 240 { return 3; }
+  4
+}
+fn point_at(b: Bytes, at: Int): Int {
+  let c = b[at]
+  if c < 128 { return c; }
+  if c < 224 { return ((c & 31) << 6) + (b[at + 1] & 63); }
+  if c < 240 { return ((c & 15) << 12) + ((b[at + 1] & 63) << 6) + (b[at + 2] & 63); }
+  ((c & 7) << 18) + ((b[at + 1] & 63) << 12) + ((b[at + 2] & 63) << 6) + (b[at + 3] & 63)
+}
+# How many units there are before byte `at`.
+fn units_before(s: String, at: Int): Int {
+  if is_ascii(s) { return at; }
+  let n = 0
+  for i in 0 .. at { let c = s.bytes[i]; if c < 128 or c >= 192 { n = n + (if c >= 240 { 2 } else { 1 }) } }
+  n
+}
+# The `i`th unit; it is there.
+fn unit_at(s: String, i: Int): Int {
+  if is_ascii(s) { return s.bytes[i]; }
+  let at = byte_at(s, i)
+  let c = point_at(s.bytes, at)
+  if c < 65536 { return c; }
+  if units_before(s, at) == i { 55296 + ((c - 65536) >> 10) } else { 56320 + ((c - 65536) & 1023) }
+}
+fn unit_text(u: Int): String {
+  if u < 128 {
+    if single.of[u] is none { let b = bytes_new(1); bytes_put(b, 0, u); single.of[u] = string_with(b, 1) }
+    return single.of[u];
+  }
+  let t = new_text()
+  write_point(t, u)
+  string_with(written_bytes(t), if u >= 65536 { 2 } else { 1 })
+}
+# From unit `from` up to `to`, which are in it.
+fn part(s: String, from: Int, to: Int): String {
+  if from >= to { return no_text; }
+  if to - from == 1 { return unit_text(unit_at(s, from)); }
+  if is_ascii(s) { return string_with(cut(s.bytes, from, to), to - from); }
+  let t = new_text()
+  let first = byte_at(s, from)
+  let last = byte_at(s, to)
+  let n = units_before(s, first)
+  if n < from { write_unit(t, unit_at(s, from)); first = first + 4 }
+  write(t, cut(s.bytes, first, last))
+  if to < s.units { if units_before(s, last) < to { write_unit(t, unit_at(s, to - 1)) } }
+  string_with(written_bytes(t), to - from)
+}
+
+# ---- keys ------------------------------------------------------------------------------------------------
+# The key of a text written in the program, or found as it runs: one for each (`name(…)`).
+symbols(t): Key = key_made(t)
+fn key_made(t: Bytes): Key {
+  let s = string_of(t)
+  let index = index_said(t)
+  if t == "name" or t == "length" or t == "prototype" { index = -2 }
+  let k = new Key { text: s, hash: text_hash_short(t), index: index, symbol: none, guarded: t == "length" }
+  s.key = k
+  k
+}
+fn index_said(t: Bytes): Int {
+  if t.length == 0 or t.length > 10 { return -1; }
+  if t[0] == 48 and t.length > 1 { return -1; }
+  let n = 0
+  for i in 0 .. t.length { if t[i] < 48 or t[i] > 57 { return -1; } n = n * 10 + t[i] - 48 }
+  if n >= 4294967295 { -1 } else { n }
+}
+fn key_of_string(s: String): Key {
+  if s.key is none { s.key = name(s.bytes) }
+  s.key
+}
+kept hashes: Counter = new Counter { last: 0 }
+object Counter { var last: Int }
+fn key_of_symbol(s: Symbol): Key {
+  if s.key is none {
+    hashes.last = hashes.last + 1
+    s.key = new Key { text: symbol_text(s), hash: hashes.last * 7919, index: -1, symbol: s, guarded: false }
+  }
+  s.key
+}
+fn symbol_text(s: Symbol): String = if is_string(s.description) { flat(s.description) } else { no_text }
+fn new_symbol(description: Bytes): Symbol = new Symbol { description: string_of(description), key: none }
+kept symbol_iterator: Symbol = new_symbol("Symbol.iterator")
+kept symbol_async_iterator: Symbol = new_symbol("Symbol.asyncIterator")
+kept symbol_has_instance: Symbol = new_symbol("Symbol.hasInstance")
+kept symbol_to_primitive: Symbol = new_symbol("Symbol.toPrimitive")
+kept symbol_to_string_tag: Symbol = new_symbol("Symbol.toStringTag")
+kept symbol_species: Symbol = new_symbol("Symbol.species")
+fn hash_of_string(s: String): Int {
+  if s.hash == 0 { s.hash = text_hash(s.bytes) }
+  s.hash
+}
+
+# ---- as they are written in a program ----------------------------------------------------------------------
+fn digit_of(b: Int): Int {
+  if b >= 48 and b <= 57 { return b - 48; }
+  if b >= 97 and b <= 122 { return b - 87; }
+  if b >= 65 and b <= 90 { return b - 55; }
+  99
+}
+fn text_written(t: Bytes): String {
+  if find_byte(t, 92, 0) < 0 { return string_of(t); }
+  let out = new_text()
+  let i = 0
+  while i < t.length {
+    if t[i] != 92 { write_byte(out, t[i]); i = i + 1 } else { i = write_escape(out, t, i + 1) }
+  }
+  written(out)
+}
+# What is escaped at `i`, after its `\`; and where the text goes on.
+fn write_escape(out: Text, t: Bytes, i: Int): Int {
+  let c = t[i]
+  if c == 110 { write_byte(out, 10); return i + 1; }
+  if c == 116 { write_byte(out, 9); return i + 1; }
+  if c == 114 { write_byte(out, 13); return i + 1; }
+  if c == 98 { write_byte(out, 8); return i + 1; }
+  if c == 102 { write_byte(out, 12); return i + 1; }
+  if c == 118 { write_byte(out, 11); return i + 1; }
+  if c == 48 and (i + 1 == t.length or digit_of(t[i + 1]) > 9) { write_byte(out, 0); return i + 1; }
+  if c == 120 and i + 2 < t.length { write_point(out, digit_of(t[i + 1]) * 16 + digit_of(t[i + 2])); return i + 3; }
+  if c == 117 {
+    let n = 0
+    if t[i + 1] == 123 {
+      let j = i + 2
+      while t[j] != 125 { n = n * 16 + digit_of(t[j]); j = j + 1 }
+      write_point(out, n)
+      return j + 1;
+    }
+    for j in i + 1 .. i + 5 { n = n * 16 + digit_of(t[j]) }
+    write_unit(out, n)
+    return i + 5;
+  }
+  if c == 13 { if i + 1 < t.length { if t[i + 1] == 10 { return i + 2; } } return i + 1; }
+  if c == 10 { return i + 1; }
+  if c == 226 and i + 2 < t.length { if t[i + 1] == 128 and (t[i + 2] == 168 or t[i + 2] == 169) { return i + 3; } }
+  let long = width_at(t, i)
+  write(out, cut(t, i, i + long))
+  i + long
+}
+fn text_of_name(t: Bytes): String = name(t).text
+# Between backquotes a line ends in one way.
+fn template_written(t: Bytes): String {
+  if find_byte(t, 13, 0) < 0 { return text_written(t); }
+  let out = new_text()
+  for i in 0 .. t.length { if t[i] == 13 { if i + 1 == t.length { write_byte(out, 10) } else { if t[i + 1] != 10 { write_byte(out, 10) } } } else { write_byte(out, t[i]) } }
+  text_written(written_bytes(out))
+}

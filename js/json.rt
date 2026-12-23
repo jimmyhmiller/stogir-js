@@ -1,0 +1,279 @@
+# JSON: texts from values, and values from texts.
+object Reading { text: Bytes, var at: Int }
+
+# ---- from a text ---------------------------------------------------------------------------------------------
+native JSON.parse(this, v, reviver) {
+  let s = text_of(v)
+  let r = new Reading { text: s.bytes, at: 0 }
+  let x = json_value(r)
+  json_space(r)
+  if r.at < r.text.length { json_unexpected(r) }
+  if not callable(reviver) { return x; }
+  let o = plain_object()
+  set_named(o, name "", x)
+  revived(o, name "", reviver)
+}
+fn json_unexpected(r: Reading) {
+  if r.at >= r.text.length { error "SyntaxError: Unexpected end of JSON input" }
+  let c = cut(r.text, r.at, r.at + width_at(r.text, r.at))
+  error "SyntaxError: Unexpected token '{c}', {json_near(r)} is not valid JSON"
+}
+fn json_near(r: Reading): Bytes {
+  let t = r.text
+  if t.length <= 40 { return "\"{t}\""; }
+  let from = if r.at < 10 { 0 } else { r.at - 10 }
+  let to = if r.at + 10 > t.length { t.length } else { r.at + 10 }
+  "{if from > 0 { "..." } else { "" }}\"{cut(t, from, to)}\"{if to < t.length { "... " } else { " " }}"
+}
+fn json_space(r: Reading) {
+  while r.at < r.text.length and json_is_space(r.text[r.at]) { r.at = r.at + 1 }
+}
+fn json_is_space(c: Int): Truth = c == 32 or c == 10 or c == 13 or c == 9
+# The byte there after any space, or 0 at the end.
+fn json_next(r: Reading): Int { json_space(r); if r.at < r.text.length { r.text[r.at] } else { 0 } }
+fn json_word(r: Reading, w: Bytes, v: Value): Value {
+  if matches_at(r.text, r.at, w) { r.at = r.at + w.length; return v; }
+  let i = 0
+  while i < w.length and r.at < r.text.length and byte_or(w, i) == byte_or(r.text, r.at) { i = i + 1; r.at = r.at + 1 }
+  json_unexpected(r)
+  v
+}
+fn byte_or(b: Bytes, i: Int): Int { if i < b.length { b[i] } else { 0 } }
+fn json_value(r: Reading): Value {
+  let c = json_next(r)
+  if c == 123 { return json_object(r); }
+  if c == 91 {
+    let a = new_array(4)
+    r.at = r.at + 1
+    if json_next(r) == 93 { r.at = r.at + 1; return a; }
+    while true {
+      let v = json_value(r)
+      push(a, v)
+      let d = json_next(r)
+      if d != 44 and d != 93 { json_unexpected(r) }
+      r.at = r.at + 1
+      if d == 93 { return a; }
+    }
+  }
+  if c == 34 { return json_string(r); }
+  if c == 116 { return json_word(r, "true", True); }
+  if c == 102 { return json_word(r, "false", False); }
+  if c == 110 { return json_word(r, "null", Null); }
+  if c == 45 or (c >= 48 and c <= 57) { return json_number(r); }
+  json_unexpected(r)
+  Undefined
+}
+fn json_object(r: Reading): Value {
+  let o = new Object { shape: object_shape, fields: array [Value; 4], more: none }
+  r.at = r.at + 1
+  if json_next(r) == 125 { r.at = r.at + 1; return o; }
+  while true {
+    if json_next(r) != 34 { json_unexpected(r) }
+    let s = json_string(r)
+    let k = key_of_string(s)
+    if json_next(r) != 58 { json_unexpected(r) }
+    r.at = r.at + 1
+    let v = json_value(r)
+    define_key(o, k, v, 7)
+    let d = json_next(r)
+    if d != 44 and d != 125 { json_unexpected(r) }
+    r.at = r.at + 1
+    if d == 125 { return o; }
+  }
+  o
+}
+fn json_string(r: Reading): String {
+  let t = r.text
+  let from = r.at + 1
+  let i = from
+  let plain = true
+  while i < t.length and t[i] != 34 {
+    if t[i] < 32 { r.at = i; error "SyntaxError: Bad control character in string literal in JSON at position {i}" }
+    if t[i] == 92 { plain = false; i = i + 1 }
+    i = i + 1
+  }
+  if i >= t.length { error "SyntaxError: Unterminated string in JSON at position {t.length}" }
+  r.at = i + 1
+  if plain { return string_of(cut(t, from, i)); }
+  let out = new_text()
+  let j = from
+  while j < i {
+    if t[j] != 92 { write_byte(out, t[j]); j = j + 1 } else {
+      let c = t[j + 1]
+      if not (c == 34 or c == 92 or c == 47 or c == 98 or c == 102 or c == 110 or c == 114 or c == 116 or c == 117) { error "SyntaxError: Bad escaped character in JSON at position {j + 1}" }
+      if c == 117 {
+        if j + 6 > i { error "SyntaxError: Bad Unicode escape in JSON at position {j}" }
+        for k in j + 2 .. j + 6 { if digit_of(t[k]) > 15 { error "SyntaxError: Bad Unicode escape in JSON at position {k}" } }
+      }
+      j = write_escape(out, t, j + 1)
+    }
+  }
+  written(out)
+}
+fn json_number(r: Reading): Value {
+  let t = r.text
+  let from = r.at
+  let i = from
+  if t[i] == 45 { i = i + 1 }
+  let whole_from = i
+  while digit_there(t, i) { i = i + 1 }
+  if i == whole_from { r.at = i; if i >= t.length { error "SyntaxError: No number after minus sign in JSON at position {i}" } json_unexpected(r) }
+  if i - whole_from > 1 and t[whole_from] == 48 { r.at = whole_from + 1; json_unexpected(r) }
+  if i < t.length {
+    if t[i] == 46 {
+      let j = i + 1
+      while digit_there(t, j) { j = j + 1 }
+      if j == i + 1 { error "SyntaxError: Unterminated fractional number in JSON at position {j}" }
+      i = j
+    }
+  }
+  if i < t.length {
+    if t[i] == 101 or t[i] == 69 {
+      let j = i + 1
+      if j < t.length { if t[j] == 43 or t[j] == 45 { j = j + 1 } }
+      let k = j
+      while digit_there(t, k) { k = k + 1 }
+      if k == j { error "SyntaxError: Exponent part is missing a number in JSON at position {j}" }
+      i = k
+    }
+  }
+  r.at = i
+  if i - from < 16 {
+    # Few digits alone are a whole number as they stand.
+    let n = 0
+    let plain = true
+    for j in whole_from .. i { if t[j] >= 48 and t[j] <= 57 { n = n * 10 + t[j] - 48 } else { plain = false } }
+    if plain { return if whole_from > from { -real(n) } else { real(n) }; }
+  }
+  decimal_said(cut(t, from, i))
+}
+fn digit_there(t: Bytes, i: Int): Truth { if i < t.length { return t[i] >= 48 and t[i] <= 57; } false }
+fn revived(o: Object, k: Key, f: Value): Value {
+  let v = get_key(o, k, o)
+  if v is Object {
+    let keys = keys_of(v, false, false)
+    for i in 0 .. keys.count {
+      let at = key_of(item(keys, i))
+      let x = revived(v, at, f)
+      if x is Undefined { delete_key(v, at) } else { define_key(v, at, x, 7) }
+    }
+  }
+  call2(f, o, value_of_key(k), v)
+}
+
+# ---- to a text --------------------------------------------------------------------------------------------------
+# `by`: a function that says what is written for each, or Undefined; `only`: the keys that are wanted, if some are.
+object Writing { out: Text, by: Value, only: Array?, gap: Bytes, within: Array }
+native JSON.stringify(this, v, by, space) {
+  let only: Array? = none
+  if by is Array {
+    let keys = new_array(by.count)
+    let seen = new_hash()
+    for i in 0 .. by.count {
+      let k = item(by, i)
+      if is_string(k) or k is Number or k is Boxed { let t = text_of(k); if hash_place(seen, t) < 0 { hash_put(seen, t, True); push(keys, t) } }
+    }
+    only = keys
+  }
+  let s = if space is Boxed { space.value } else { space }
+  let gap = ""
+  if s is Number { let n = whole(whole_of(s)); gap = spaces(if n < 0 { 0 } else { if n > 10 { 10 } else { n } }) }
+  if is_string(s) { let t = flat(s); gap = part(t, 0, if t.units > 10 { 10 } else { t.units }).bytes }
+  let w = new Writing { out: new_text(), by: if callable(by) { by } else { Undefined }, only: only, gap: gap, within: new_array(8) }
+  let o = plain_object()
+  set_named(o, name "", v)
+  if json_write(w, o, name "", v) { written(w.out) } else { Undefined }
+}
+# Whether there was anything to write of it.
+fn json_write(w: Writing, holder: Object, k: Key, value: Value): Truth {
+  let v = value
+  if v is Object { let f = get_key(v, name "toJSON", v); if callable(f) { v = call1(f, v, value_of_key(k)) } }
+  if not (w.by is Undefined) { v = call2(w.by, holder, value_of_key(k), v) }
+  if v is Boxed { if is_string(v.value) { v = text_of(v) } else { if v.value is Number { v = number_of(v) } else { v = v.value } } }
+  if v is Null { write(w.out, "null"); return true; }
+  if v is True { write(w.out, "true"); return true; }
+  if v is False { write(w.out, "false"); return true; }
+  if v is Number { if v - v == 0.0 { write(w.out, number_string(v).bytes) } else { write(w.out, "null") } return true; }
+  if is_string(v) { json_quote(w.out, flat(v)); return true; }
+  if v is Function { return false; }
+  if v is Object {
+    for i in 0 .. w.within.count { if item(w.within, i) == v { error "TypeError: Converting circular structure to JSON" } }
+    push(w.within, v)
+    if v is Array { json_items(w, v) } else { json_fields(w, v) }
+    w.within.count = w.within.count - 1
+    return true;
+  }
+  false
+}
+fn json_line(w: Writing) {
+  if w.gap.length == 0 { return; }
+  write_byte(w.out, 10)
+  for i in 0 .. w.within.count { write(w.out, w.gap) }
+}
+fn json_items(w: Writing, a: Array) {
+  write_byte(w.out, 91)
+  for i in 0 .. a.count {
+    if i > 0 { write_byte(w.out, 44) }
+    json_line(w)
+    let v = get_at(a, i, a)
+    if not json_write(w, a, json_key(w, i), v) { write(w.out, "null") }
+  }
+  if a.count > 0 { json_line_before(w) }
+  write_byte(w.out, 93)
+}
+# The key of an item matters only to a function that is told it.
+fn json_key(w: Writing, i: Int): Key { if w.by is Undefined { return name ""; } key_of(real(i)) }
+fn json_line_before(w: Writing) {
+  if w.gap.length == 0 { return; }
+  write_byte(w.out, 10)
+  for i in 1 .. w.within.count { write(w.out, w.gap) }
+}
+fn json_fields(w: Writing, o: Object) {
+  write_byte(w.out, 123)
+  let any = false
+  let keys = if w.only is Array { w.only } else { keys_of(o, false, false) }
+  if keys is Array {
+    for i in 0 .. keys.count {
+      let k = key_of(item(keys, i))
+      let v = get_key(o, k, o)
+      let before = w.out.count
+      if any { write_byte(w.out, 44) }
+      json_line(w)
+      json_quote(w.out, k.text)
+      write_byte(w.out, 58)
+      if w.gap.length > 0 { write_byte(w.out, 32) }
+      if json_write(w, o, k, v) { any = true } else { w.out.count = before }
+    }
+  }
+  if any { json_line_before(w) }
+  write_byte(w.out, 125)
+}
+fn json_quote(out: Text, s: String) {
+  let b = s.bytes
+  write_byte(out, 34)
+  let from = 0
+  for i in 0 .. b.length {
+    let c = b[i]
+    if c < 32 or c == 34 or c == 92 or (c == 237 and half_at(b, i) != 0) {
+      if i > from { write(out, cut(b, from, i)) }
+      from = i + 1
+      if c == 34 { write(out, "\\\"") } else {
+        if c == 92 { write(out, "\\\\") } else {
+          if c == 10 { write(out, "\\n") } else {
+            if c == 13 { write(out, "\\r") } else {
+              if c == 9 { write(out, "\\t") } else {
+                if c == 8 { write(out, "\\b") } else {
+                  if c == 12 { write(out, "\\f") } else {
+                    if c == 237 { write(out, written_whole("\\u%04llx", half_at(b, i))); from = i + 3 } else { write(out, written_whole("\\u%04llx", c)) }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if from < b.length { write(out, cut(b, from, b.length)) }
+  write_byte(out, 34)
+}

@@ -1,0 +1,256 @@
+# Values as console.log prints them, which is as Node does.
+show(v)
+  | v: Number    => number_bytes(v)
+  | v: String    => v.bytes
+  | v: Rope      => bytes_of(v)
+  | v: Undefined => "undefined"
+  | v: Null      => "null"
+  | v: True      => "true"
+  | v: False     => "false"
+  | v: Key       => v.text.bytes
+  | v: Symbol    => "Symbol({symbol_text(v)})"
+  | v: Function  => "function"
+  | v: Object    => "[object]"
+  | v: Unset     => "unset"
+  | v: Value     => "something of the runtime"
+
+fn print_all(args: Words) {
+  let out = new_text()
+  for i in 0 .. args.count {
+    if i > 0 { write_byte(out, 32) }
+    let v = args[i]
+    write(out, if is_string(v) { bytes_of(v) } else { shown_whole(v) })
+  }
+  write_byte(out, 10)
+  print(written_bytes(out))
+}
+fn shown_whole(v: Value): Bytes { circles.count = 0; shown(v, 0, new_array(4), 0) }
+# The depth of the last object shown; and those that were found in themselves.
+kept shown_depth: Counter = new Counter { last: 0 }
+kept circles: Array = new_array(2)
+fn circle_of(v: Object): Int {
+  for i in 0 .. circles.count { if item(circles, i) == v { return i + 1; } }
+  push(circles, v)
+  circles.count
+}
+# In the quotes that need no escapes.
+fn quoted(s: String): Bytes {
+  let q = if find_byte(s.bytes, 39, 0) < 0 { 39 } else { if find_byte(s.bytes, 34, 0) < 0 { 34 } else { if find_byte(s.bytes, 96, 0) < 0 { 96 } else { 39 } } }
+  let out = new_text()
+  write_byte(out, q)
+  for i in 0 .. s.bytes.length {
+    let c = s.bytes[i]
+    if c == 10 { write(out, "\\n") } else {
+      if c == 9 { write(out, "\\t") } else {
+        if c == 13 { write(out, "\\r") } else {
+          if c == 92 or c == q { write_byte(out, 92); write_byte(out, c) } else {
+            if c < 32 or c == 127 { write(out, written_whole("\\x%02llX", c)) } else { write_byte(out, c) }
+          }
+        }
+      }
+    }
+  }
+  write_byte(out, q)
+  written_bytes(out)
+}
+# `depth`: how deep it is in what is shown; `within`: what it is in; `indent`: how far in its line begins.
+fn shown(v: Value, depth: Int, within: Array, indent: Int): Bytes {
+  if v is Number { if v == 0.0 { if 1.0 / v < 0.0 { return "-0"; } } return number_bytes(v); }
+  if is_string(v) { return quoted(flat(v)); }
+  if v is Object {
+    for i in 0 .. within.count { if item(within, i) == v { return "[Circular *{circle_of(v)}]"; } }
+    return shown_object(v, depth, within, indent);
+  }
+  "{v}"
+}
+fn constructor_name(o: Object): Bytes {
+  let at: Object? = o
+  while at is Object {
+    let found = own(at, name "constructor")
+    if found >= 0 and found & 8 == 0 { let c = at.fields[found >> 4]; if c is Function { return function_name(c); } }
+    at = at.shape.proto
+  }
+  ""
+}
+fn shown_object(o: Object, depth: Int, within: Array, indent: Int): Bytes {
+  let class = constructor_name(o)
+  let parts = new_array(8)
+  let prefix = ""
+  let open = "\{"
+  let close = "\}"
+  let listed_parts = 0
+  if o is Array { if class != "Array" { prefix = "{if class == "" { "[Array(" + "{o.count})]" } else { "{class}({o.count})" }} " } open = "["; close = "]" }
+  if o is Arguments { prefix = "[Arguments] "; open = "["; close = "]" }
+  if o is Function {
+    let called = function_name(o)
+    prefix = if called == "" or called == "anonymous" { "[Function (anonymous)]" } else { "[Function: {called}]" }
+    if o is Closure { if o.template.how >= 2 {
+      let p = o.shape.proto
+      let of = if p is Function { if p == function_prototype { "" } else { " extends {function_name(p)}" } } else { "" }
+      prefix = "[class {if called == "" { "(anonymous)" } else { called }}{of}]"
+    } }
+  }
+  if o is Error {
+    prefix = own_text(o, name "stack")
+    if prefix == "" { prefix = "[{class}]" }
+    if depth > 0 { prefix = indented(prefix, indent) }
+  }
+  if o is Boxed {
+    let sort = if is_string(o.value) { "String" } else { if o.value is Number { "Number" } else { if o.value is Symbol { "Symbol" } else { "Boolean" } } }
+    prefix = "[{sort}: {shown(o.value, 0, within, 0)}]"
+  }
+  if o is Date { prefix = "Date({number_bytes(o.time)})" }
+  if o is Collection {
+    if o.how > 1 { return "{class} \{ <items unknown> \}"; }
+    prefix = "{class}({o.table.live}) "
+  }
+  if o is Iterating { prefix = "Object [{class_of(o)}] " }
+  if prefix == "" and not (o is Array) and class != "Object" {
+    prefix = if class == "" { "[Object: null prototype] " } else { "{class} " }
+    let tag = class_of(o)
+    if tag != "Object" and tag != class { prefix = "{prefix}[{tag}] " }
+  }
+  let names = keys_of(o, false, false)
+  let start = 0
+  if o is Listed { while start < names.count and is_index(item(names, start)) { start = start + 1 } }
+  let symbols = keys_of(o, false, true)
+  let bare = o is Function or o is Error or o is Boxed or o is Date
+  let cause = o is Error and own(o, name "cause") >= 0
+  if bare and names.count + symbols.count == 0 and not cause { return prefix; }
+  if o is Boxed { while start < names.count and is_index(item(names, start)) { start = start + 1 } if start == names.count { return prefix; } }
+  if bare { prefix = prefix + " " }
+  if depth > 2 {
+    let any = names.count + symbols.count > 0 or (if o is Collection { o.table.live > 0 } else { false })
+    if any { return if o is Array { "[Array]" } else { "[{if class == "" { "Object: null prototype" } else { class }}]" }; }
+  }
+  push(within, o)
+  shown_depth.last = depth
+  if o is Listed {
+    let i = 0
+    while i < o.count and parts.count < 100 {
+      if own_at(o, i) is none {
+        let n = 0
+        while i < o.count and own_at(o, i) is none { i = i + 1; n = n + 1 }
+        push(parts, string_of("<{n} empty item{if n > 1 { "s" } else { "" }}>"))
+      } else { let v = own_at(o, i); push(parts, string_of(shown_property(o, v, depth, within, indent))); i = i + 1 }
+    }
+    if i < o.count { push(parts, string_of("... {o.count - i} more item{if o.count - i > 1 { "s" } else { "" }}")) }
+    listed_parts = parts.count
+  }
+  if o is Collection {
+    let h = o.table
+    for i in 0 .. h.count {
+      let k = h.keys[i]
+      if not (k is none) {
+        let key = shown(k, depth + 1, within, indent + 2)
+        push(parts, string_of(if o.how == 0 { "{key} => {shown(h.values[i], depth + 1, within, indent + 2)}" } else { key }))
+      }
+    }
+  }
+  if cause { push(parts, string_of("[cause]: {shown(o.fields[own(o, name "cause") >> 4], depth + 1, within, indent + 2)}")) }
+  for i in start .. names.count {
+    let n = item(names, i)
+    let k = key_of(n)
+    let shown_value = shown_field(o, k, depth, within, indent)
+    push(parts, string_of("{if is_word(k.text.bytes) { k.text.bytes } else { quoted(k.text) }}: {shown_value}"))
+  }
+  for i in 0 .. symbols.count { let k = key_of(item(symbols, i)); let shown_value = shown_field(o, k, depth, within, indent); push(parts, string_of("{item(symbols, i)}: {shown_value}")) }
+  within.count = within.count - 1
+  for i in 0 .. circles.count { if item(circles, i) == o { prefix = "<ref *{i + 1}> {prefix}" } }
+  if parts.count == 0 { return "{prefix}{open}{close}"; }
+  laid(parts, prefix + open, close, indent, listed_parts, o, depth)
+}
+fn is_index(v: Value): Truth { let k = key_of(v); k.index >= 0 }
+fn is_word(b: Bytes): Truth {
+  if b.length == 0 { return false; }
+  if digit_of(b[0]) <= 9 { return false; }
+  for i in 0 .. b.length { if digit_of(b[i]) > 35 and b[i] != 95 and b[i] != 36 { return false; } }
+  true
+}
+fn shown_field(o: Object, k: Key, depth: Int, within: Array, indent: Int): Bytes {
+  if k.index >= 0 { return shown_property(o, own_at(o, k.index), depth, within, indent); }
+  shown_property(o, o.fields[own(o, k) >> 4], depth, within, indent)
+}
+fn shown_property(o: Object, v: Value?, depth: Int, within: Array, indent: Int): Bytes {
+  if v is none { return "undefined"; }
+  if v is Accessor { return if v.setter is Undefined { "[Getter]" } else { if v.getter is Undefined { "[Setter]" } else { "[Getter/Setter]" } }; }
+  shown(v, depth + 1, within, indent + 2)
+}
+fn indented(t: Bytes, by: Int): Bytes {
+  let out = new_text()
+  for i in 0 .. t.length { write_byte(out, t[i]); if t[i] == 10 { write(out, spaces(by)) } }
+  written_bytes(out)
+}
+fn spaces(n: Int): Bytes { let b = bytes_new(n); for i in 0 .. n { bytes_put(b, i, 32) } b }
+fn part_text(a: Array, i: Int): String = flat(item(a, i))
+# On one line, if that is short and nothing in it is on many; or each on its own. Arrays of more than six
+# are in columns.
+fn laid(parts: Array, open: Bytes, close: Bytes, indent: Int, listed_parts: Int, o: Object, depth: Int): Bytes {
+  let all = parts
+  let grouped = false
+  if listed_parts > 6 and o is Listed { all = in_columns(parts, listed_parts, o, indent); grouped = all.count != parts.count }
+  let total = 2 * all.count + open.length + indent + 10
+  let many = false
+  for i in 0 .. all.count { let t = part_text(all, i); total = total + t.units; if find_byte(t.bytes, 10, 0) >= 0 { many = true } }
+  let deep = shown_depth.last - depth
+  if not grouped and deep < 3 and total <= 80 and not many and find_byte(open, 10, 0) < 0 {
+    let out = new_text()
+    write(out, open)
+    write_byte(out, 32)
+    for i in 0 .. all.count { if i > 0 { write(out, ", ") } write(out, part_text(all, i).bytes) }
+    write_byte(out, 32)
+    write(out, close)
+    return written_bytes(out);
+  }
+  let out = new_text()
+  write(out, open)
+  for i in 0 .. all.count {
+    if i > 0 { write_byte(out, 44) }
+    write_byte(out, 10)
+    write(out, spaces(indent + 2))
+    write(out, part_text(all, i).bytes)
+  }
+  write_byte(out, 10)
+  write(out, spaces(indent))
+  write(out, close)
+  written_bytes(out)
+}
+fn in_columns(parts: Array, count: Int, o: Listed, indent: Int): Array {
+  let total = 0
+  let widest = 0
+  let n = count
+  # What says how many more there are has a line of its own.
+  if o.count > 100 { n = n - 1 }
+  for i in 0 .. n { let w = part_text(parts, i).units + 2; total = total + w; if w > widest { widest = w } }
+  if widest * 3 + indent >= 80 or not (real(total) / real(widest) > 5.0 or widest <= 8) { return parts; }
+  let bias = number_sqrt(real(widest) - real(total) / real(parts.count))
+  let biased = if real(widest) - 3.0 - bias > 1.0 { real(widest) - 3.0 - bias } else { 1.0 }
+  let square = number_floor(number_sqrt(2.5 * biased * real(n)) / biased + 0.5)
+  let columns = whole(square)
+  if (80 - indent) / widest < columns { columns = (80 - indent) / widest }
+  if columns > 12 { columns = 12 }
+  if columns <= 1 { return parts; }
+  let widths = array [Int; columns]
+  for c in 0 .. columns { let i = c; while i < n { let w = part_text(parts, i).units + 2; if w > widths[c] { widths[c] = w } i = i + columns } }
+  let numbers = true
+  for i in 0 .. o.count { let v = o.items[i]; if not (v is Number) { numbers = false } }
+  let out = new_array(8)
+  let i = 0
+  while i < n {
+    let line = new_text()
+    let last = if i + columns < n { i + columns } else { n }
+    for j in i .. last {
+      let t = part_text(parts, j)
+      let end = j == last - 1
+      let gap = widths[j - i] - 2 - t.units
+      if numbers { write(line, spaces(gap)); write(line, t.bytes); if not end { write(line, ", ") } } else {
+        write(line, t.bytes)
+        if not end { write(line, ", "); write(line, spaces(gap)) }
+      }
+    }
+    push(out, written(line))
+    i = last
+  }
+  for j in n .. parts.count { push(out, item(parts, j)) }
+  out
+}

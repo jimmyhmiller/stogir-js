@@ -1,0 +1,261 @@
+# The functions of texts, but those of regular expressions.
+native String(this, args...) { if args.count == 0 { return no_text; } let v = args[0]; if v is Symbol { string_of("Symbol({symbol_text(v)})") } else { text_of(v) } }
+native new:String(of, args...) { let t = if args.count == 0 { no_text } else { text_of(args[0]) }; boxed(of, t) }
+native String.fromCharCode(this, args...) {
+  if args.count == 1 { let x = number_of(args[0]); return unit_text(int32(x) & 65535); }
+  let t = new_text()
+  for i in 0 .. args.count { let x = number_of(args[i]); write_unit(t, int32(x) & 65535) }
+  written(t)
+}
+native String.fromCodePoint(this, args...) {
+  let t = new_text()
+  for i in 0 .. args.count {
+    let x = number_of(args[i])
+    if not is_whole(x) or x < 0.0 or x > 1114111.0 { error "RangeError: Invalid code point {number_bytes(x)}" }
+    let c = whole(x)
+    if c < 65536 { write_unit(t, c) } else { write_point(t, c) }
+  }
+  written(t)
+}
+native String.raw(this, strings, args...) {
+  let raw = object_of(get_key(strings, name "raw", strings))
+  let n = length_of(raw)
+  let out = new_text()
+  for i in 0 .. n {
+    let s = text_of(get_at(raw, i, raw))
+    write(out, s.bytes)
+    if i + 1 < n and i < args.count { let a = text_of(args[i]); write(out, a.bytes) }
+  }
+  written(out)
+}
+fn text_this(v: Value, n: Bytes): String {
+  if v is String { return v; }
+  if v is Undefined or v is Null { error "TypeError: String.prototype.{n} called on null or undefined" }
+  text_of(v)
+}
+native String.prototype.toString(this) = string_in(this)
+native String.prototype.valueOf(this) = string_in(this)
+fn string_in(v: Value): String {
+  if is_string(v) { return flat(v); }
+  if v is Boxed { if is_string(v.value) { return flat(v.value); } }
+  error "TypeError: this is not a string"
+}
+fn unit_place(v: Value): Int { let x = whole_of(v); if x < 0.0 or x > 4294967295.0 { -1 } else { whole(x) } }
+native String.prototype.charCodeAt(this, i) {
+  let s = text_this(this, "charCodeAt")
+  let at = unit_place(i)
+  if at < 0 or at >= s.units { 0.0 / 0.0 } else { real(unit_at(s, at)) }
+}
+native String.prototype.charAt(this, i) {
+  let s = text_this(this, "charAt")
+  let at = unit_place(i)
+  if at < 0 or at >= s.units { no_text } else { unit_text(unit_at(s, at)) }
+}
+native String.prototype.at(this, i) {
+  let s = text_this(this, "at")
+  let x = whole_of(i)
+  let y = if x < 0.0 { x + real(s.units) } else { x }
+  if y < 0.0 or y >= real(s.units) { Undefined } else { unit_text(unit_at(s, whole(y))) }
+}
+native String.prototype.codePointAt(this, i) {
+  let s = text_this(this, "codePointAt")
+  let at = unit_place(i)
+  if at < 0 or at >= s.units { return Undefined; }
+  let u = unit_at(s, at)
+  if u >= 55296 and u < 56320 { if not is_ascii(s) { let c = point_at(s.bytes, byte_at(s, at)); if c >= 65536 { return real(c); } } }
+  real(u)
+}
+native String.prototype.indexOf(this, what, from) {
+  let s = text_this(this, "indexOf")
+  let w = text_of(what)
+  let start = clamped(from, s.units, 0)
+  let at = find_bytes(s.bytes, w.bytes, byte_at(s, start))
+  if at < 0 { -1.0 } else { real(units_before(s, at)) }
+}
+fn clamped(v: Value, n: Int, other: Int): Int {
+  if v is Undefined { return other; }
+  let x = whole_of(v)
+  if x < 0.0 { return 0; }
+  if x > real(n) { n } else { whole(x) }
+}
+native String.prototype.lastIndexOf(this, what, from) {
+  let s = text_this(this, "lastIndexOf")
+  let w = text_of(what)
+  let x = number_of(from)
+  let start = if x != x { s.units } else { clamped(x, s.units, 0) }
+  let at = byte_at(s, start)
+  if at + w.bytes.length > s.bytes.length { at = s.bytes.length - w.bytes.length }
+  while at >= 0 { if matches_at(s.bytes, at, w.bytes) { return real(units_before(s, at)); } at = at - 1 }
+  -1.0
+}
+native String.prototype.includes(this, what, from) {
+  let s = text_this(this, "includes")
+  let w = text_of(what)
+  let start = clamped(from, s.units, 0)
+  find_bytes(s.bytes, w.bytes, byte_at(s, start)) >= 0
+}
+native String.prototype.startsWith(this, what, from) {
+  let s = text_this(this, "startsWith")
+  let w = text_of(what)
+  let start = clamped(from, s.units, 0)
+  matches_at(s.bytes, byte_at(s, start), w.bytes)
+}
+native String.prototype.endsWith(this, what, to) {
+  let s = text_this(this, "endsWith")
+  let w = text_of(what)
+  let end = clamped(to, s.units, s.units)
+  matches_at(s.bytes, byte_at(s, end) - w.bytes.length, w.bytes)
+}
+native String.prototype.slice(this, from, to) {
+  let s = text_this(this, "slice")
+  let start = place_said(from, s.units, 0)
+  part(s, start, place_said(to, s.units, s.units))
+}
+native String.prototype.substring(this, from, to) {
+  let s = text_this(this, "substring")
+  let a = clamped(from, s.units, 0)
+  let b = clamped(to, s.units, s.units)
+  if a < b { part(s, a, b) } else { part(s, b, a) }
+}
+native String.prototype.substr(this, from, count) {
+  let s = text_this(this, "substr")
+  let start = place_said(from, s.units, 0)
+  let n = clamped(count, s.units - start, s.units - start)
+  part(s, start, start + n)
+}
+fn in_case(s: String, first: Int, by: Int): String {
+  let b = s.bytes
+  let changes = false
+  for i in 0 .. b.length { if b[i] >= first and b[i] < first + 26 { changes = true } }
+  if is_ascii(s) and not changes { return s; }
+  let out = new_text()
+  let i = 0
+  while i < b.length {
+    let long = width_at(b, i)
+    let c = point_at(b, i)
+    if c >= first and c < first + 26 { write_byte(out, c + by) } else { if long == 1 { write_byte(out, c) } else { write_point(out, other_case(c, by < 0)) } }
+    i = i + long
+  }
+  written(out)
+}
+# Of Latin, Greek and Cyrillic letters.
+fn other_case(c: Int, up: Truth): Int {
+  if up {
+    if (c >= 224 and c <= 254 and c != 247) or (c >= 945 and c <= 969 and c != 962) or (c >= 1072 and c <= 1103) { return c - 32; }
+    if c >= 1104 and c <= 1119 { return c - 80; }
+    if c == 255 { return 376; }
+    if c >= 256 and c <= 311 and c % 2 == 1 { return c - 1; }
+    return c;
+  }
+  if (c >= 192 and c <= 222 and c != 215) or (c >= 913 and c <= 937 and c != 930) or (c >= 1040 and c <= 1071) { return c + 32; }
+  if c >= 1024 and c <= 1039 { return c + 80; }
+  if c >= 256 and c <= 310 and c % 2 == 0 { return c + 1; }
+  c
+}
+native String.prototype.toUpperCase(this) = in_case(text_this(this, "toUpperCase"), 97, -32)
+native String.prototype.toLowerCase(this) = in_case(text_this(this, "toLowerCase"), 65, 32)
+native String.prototype.toLocaleUpperCase(this) = in_case(text_this(this, "toLocaleUpperCase"), 97, -32)
+native String.prototype.toLocaleLowerCase(this) = in_case(text_this(this, "toLocaleLowerCase"), 65, 32)
+native String.prototype.trim(this) { let s = text_this(this, "trim"); let from = trimmed_from(s.bytes); trimmed(s, from, trimmed_to(s.bytes, from)) }
+native String.prototype.trimStart(this) { let s = text_this(this, "trimStart"); trimmed(s, trimmed_from(s.bytes), s.bytes.length) }
+native String.prototype.trimEnd(this) { let s = text_this(this, "trimEnd"); trimmed(s, 0, trimmed_to(s.bytes, 0)) }
+fn trimmed(s: String, from: Int, to: Int): String = if from == 0 and to == s.bytes.length { s } else { string_of(cut(s.bytes, from, to)) }
+native String.prototype.repeat(this, count) {
+  let s = text_this(this, "repeat")
+  let x = whole_of(count)
+  if x < 0.0 or infinite(x) { error "RangeError: Invalid count value: {quietly(count)}" }
+  if x * real(s.bytes.length) > 536870888.0 { error "RangeError: Invalid string length" }
+  repeated(s, whole(x))
+}
+fn repeated(s: String, n: Int): String {
+  let out = bytes_new(s.bytes.length * n)
+  for i in 0 .. n { bytes_copy(out, i * s.bytes.length, s.bytes, 0, s.bytes.length) }
+  string_with(out, s.units * n)
+}
+fn padding(s: String, to: Value, by: Value): String {
+  let n = whole_of(to)
+  let p = if by is Undefined { string_of(" ") } else { text_of(by) }
+  if n <= real(s.units) or p.units == 0 { return no_text; }
+  let more = whole(n) - s.units
+  part(repeated(p, more / p.units + 1), 0, more)
+}
+native String.prototype.padStart(this, to, by) { let s = text_this(this, "padStart"); let p = padding(s, to, by); concat(p, s) }
+native String.prototype.padEnd(this, to, by) { let s = text_this(this, "padEnd"); let p = padding(s, to, by); concat(s, p) }
+native String.prototype.concat(this, args...) {
+  let r: Value = text_this(this, "concat")
+  for i in 0 .. args.count { let t = text_of(args[i]); r = concat(r, t) }
+  r
+}
+native String.prototype.localeCompare(this, other) {
+  let a = text_this(this, "localeCompare")
+  let b = text_of(other)
+  if a.bytes == b.bytes { return 0.0; }
+  let x = in_case(a, 65, 32)
+  let y = in_case(b, 65, 32)
+  if x.bytes == y.bytes { return if a.bytes < b.bytes { 1.0 } else { -1.0 }; }
+  if x.bytes < y.bytes { -1.0 } else { 1.0 }
+}
+native String.prototype.normalize(this) { let s = text_this(this, "normalize"); if is_ascii(s) { s } else { error "RangeError: normalize is not there yet for texts that are not ASCII" } }
+native String.prototype.split(this, by, limit) {
+  let s = text_this(this, "split")
+  let out = new_array(4)
+  let most = if limit is Undefined { 4294967295 } else { uint32(number_of(limit)) }
+  if most == 0 { return out; }
+  if by is Undefined { push(out, s); return out; }
+  let w = text_of(by)
+  if w.units == 0 {
+    for i in 0 .. s.units { if out.count < most { push(out, unit_text(unit_at(s, i))) } }
+    return out;
+  }
+  let from = 0
+  let at = find_bytes(s.bytes, w.bytes, 0)
+  while at >= 0 {
+    push(out, piece(s, from, at))
+    if out.count == most { return out; }
+    from = at + w.bytes.length
+    at = find_bytes(s.bytes, w.bytes, from)
+  }
+  push(out, piece(s, from, s.bytes.length))
+  out
+}
+# From byte to byte.
+fn piece(s: String, from: Int, to: Int): String {
+  if to - from == 1 { return unit_text(s.bytes[from]); }
+  if from >= to { return no_text; }
+  if is_ascii(s) { string_with(cut(s.bytes, from, to), to - from) } else { string_of(cut(s.bytes, from, to)) }
+}
+native String.prototype.replace(this, what, by) = replaced(text_this(this, "replace"), what, by, false)
+native String.prototype.replaceAll(this, what, by) = replaced(text_this(this, "replaceAll"), what, by, true)
+fn replaced(s: String, what: Value, by: Value, all: Truth): Value {
+  let w = text_of(what)
+  let with_text = if callable(by) { no_text } else { text_of(by) }
+  let out = new_text()
+  let from = 0
+  let at = find_bytes(s.bytes, w.bytes, 0)
+  while at >= 0 and at <= s.bytes.length {
+    write(out, cut(s.bytes, from, at))
+    if callable(by) { let r = call3(by, Undefined, w, real(units_before(s, at)), s); let t = text_of(r); write(out, t.bytes) } else {
+      write_replacement(out, with_text.bytes, s, at, at + w.bytes.length)
+    }
+    from = at + w.bytes.length
+    if all { if w.units == 0 { if at < s.bytes.length { let long = width_at(s.bytes, at); write(out, cut(s.bytes, at, at + long)); from = at + long; at = from } else { at = s.bytes.length + 1 } } else { at = find_bytes(s.bytes, w.bytes, from) } } else { at = -1 }
+  }
+  write(out, cut(s.bytes, from, s.bytes.length))
+  written(out)
+}
+# `$&` is what was found, and `` $` `` and `$'` are what is before and after it.
+fn write_replacement(out: Text, by: Bytes, s: String, from: Int, to: Int) {
+  let i = 0
+  while i < by.length {
+    let c = by[i]
+    let next = if c == 36 and i + 1 < by.length { by[i + 1] } else { 0 }
+    if next == 36 { write_byte(out, 36); i = i + 2 } else {
+      if next == 38 { write(out, cut(s.bytes, from, to)); i = i + 2 } else {
+        if next == 96 { write(out, cut(s.bytes, 0, from)); i = i + 2 } else {
+          if next == 39 { write(out, cut(s.bytes, to, s.bytes.length)); i = i + 2 } else { write_byte(out, c); i = i + 1 }
+        }
+      }
+    }
+  }
+}
+native String.prototype.@iterator(this) = iterating(text_this(this, "[Symbol.iterator]"), 6)

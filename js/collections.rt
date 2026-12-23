@@ -1,0 +1,71 @@
+# Map and Set, and what they are gone through with; and WeakMap and WeakSet, which hold on to their keys yet.
+fn new_collection(p: Object, how: Int): Collection = new Collection { shape: root(p), fields: array [Value; 0], more: none, table: new_hash(), how: how }
+fn table_in(v: Value, how: Int, n: Bytes): Hash {
+  if v is Collection { if v.how == how { return v.table; } }
+  error "TypeError: Method {n} called on incompatible receiver {quietly(v)}"
+}
+native Map(this) { error "TypeError: Constructor Map requires 'new'" }
+native Set(this) { error "TypeError: Constructor Set requires 'new'" }
+native WeakMap(this) { error "TypeError: Constructor WeakMap requires 'new'" }
+native WeakSet(this) { error "TypeError: Constructor WeakSet requires 'new'" }
+native new:Map(of, from) { let c = new_collection(prototype_from(of), 0); put_pairs(c, from); c }
+native new:Set(of, from) { let c = new_collection(prototype_from(of), 1); put_items(c, from); c }
+native new:WeakMap(of, from) { let c = new_collection(prototype_from(of), 2); put_pairs(c, from); c }
+native new:WeakSet(of, from) { let c = new_collection(prototype_from(of), 3); put_items(c, from); c }
+fn put_pairs(c: Collection, from: Value) {
+  if from is Undefined or from is Null { return; }
+  let all = new_array(4)
+  spread_into(all, from)
+  for i in 0 .. all.count {
+    let e = item(all, i)
+    if not (e is Object) { error "TypeError: Iterator value {quietly(e)} is not an entry object" }
+    let k = get_at(e, 0, e)
+    let v = get_at(e, 1, e)
+    hash_put(c.table, k, v)
+  }
+}
+fn put_items(c: Collection, from: Value) {
+  if from is Undefined or from is Null { return; }
+  let all = new_array(4)
+  spread_into(all, from)
+  for i in 0 .. all.count { let v = item(all, i); hash_put(c.table, v, v) }
+}
+fn found_or_undefined(h: Hash, k: Value): Value { let v = hash_get(h, k); if v is none { Undefined } else { v } }
+native Map.prototype.get(this, k) = found_or_undefined(table_in(this, 0, "Map.prototype.get"), k)
+native Map.prototype.set(this, k, v) { hash_put(table_in(this, 0, "Map.prototype.set"), k, v); this }
+native Map.prototype.has(this, k) = hash_place(table_in(this, 0, "Map.prototype.has"), k) >= 0
+native Map.prototype.delete(this, k) = hash_remove(table_in(this, 0, "Map.prototype.delete"), k)
+native Map.prototype.clear(this) { hash_clear(table_in(this, 0, "Map.prototype.clear")); Undefined }
+native Map.prototype.get:size(this) = real(table_in(this, 0, "get Map.prototype.size").live)
+native Map.prototype.keys(this) = iterating(table_in(this, 0, "Map.prototype.keys"), 4)
+native Map.prototype.values(this) = iterating(table_in(this, 0, "Map.prototype.values"), 3)
+native Map.prototype.entries(this) = iterating(table_in(this, 0, "Map.prototype.entries"), 5)
+native Map.prototype.forEach(this, f, on) {
+  let h = table_in(this, 0, "Map.prototype.forEach")
+  wanted_function(f)
+  let i = 0
+  while i < h.count { let k = h.keys[i]; if not (k is none) { call3(f, on, h.values[i], k, this) } i = i + 1 }
+  Undefined
+}
+native Set.prototype.add(this, v) { hash_put(table_in(this, 1, "Set.prototype.add"), v, v); this }
+native Set.prototype.has(this, v) = hash_place(table_in(this, 1, "Set.prototype.has"), v) >= 0
+native Set.prototype.delete(this, v) = hash_remove(table_in(this, 1, "Set.prototype.delete"), v)
+native Set.prototype.clear(this) { hash_clear(table_in(this, 1, "Set.prototype.clear")); Undefined }
+native Set.prototype.get:size(this) = real(table_in(this, 1, "get Set.prototype.size").live)
+native Set.prototype.values(this) = iterating(table_in(this, 1, "Set.prototype.values"), 4)
+native Set.prototype.entries(this) = iterating(table_in(this, 1, "Set.prototype.entries"), 5)
+native Set.prototype.forEach(this, f, on) {
+  let h = table_in(this, 1, "Set.prototype.forEach")
+  wanted_function(f)
+  let i = 0
+  while i < h.count { let k = h.keys[i]; if not (k is none) { call3(f, on, k, k, this) } i = i + 1 }
+  Undefined
+}
+fn weak_key(v: Value): Value { if v is Object or v is Symbol { return v; } error "TypeError: Invalid value used as weak map key" }
+native WeakMap.prototype.get(this, k) = found_or_undefined(table_in(this, 2, "WeakMap.prototype.get"), k)
+native WeakMap.prototype.set(this, k, v) { hash_put(table_in(this, 2, "WeakMap.prototype.set"), weak_key(k), v); this }
+native WeakMap.prototype.has(this, k) = hash_place(table_in(this, 2, "WeakMap.prototype.has"), k) >= 0
+native WeakMap.prototype.delete(this, k) = hash_remove(table_in(this, 2, "WeakMap.prototype.delete"), k)
+native WeakSet.prototype.add(this, v) { hash_put(table_in(this, 3, "WeakSet.prototype.add"), weak_key(v), v); this }
+native WeakSet.prototype.has(this, v) = hash_place(table_in(this, 3, "WeakSet.prototype.has"), v) >= 0
+native WeakSet.prototype.delete(this, v) = hash_remove(table_in(this, 3, "WeakSet.prototype.delete"), v)

@@ -1,0 +1,197 @@
+# Numbers: as whole ones, as texts, and as they are written in a program.
+kept numbers_said: Texts = new Texts { of: array [String?; 1024] }
+object Texts { of: [String?] }
+
+# ---- whole ones ----------------------------------------------------------------------------------------
+# As ToInt32 has it, where the number is one of those that 64 bits hold; and of any.
+pure wrapped(n: Int): Int = ((n & 4294967295) ^ 2147483648) - 2147483648
+pure near(x: Float): Truth = x < 4611686018427387904.0 and x > -4611686018427387904.0
+fn int32(x: Float): Int {
+  if near(x) { return wrapped(whole(x)); }
+  if x != x or x - x != 0.0 { return 0; }
+  wrapped(whole(number_fmod(x, 4294967296.0)))
+}
+fn uint32(x: Float): Int = int32(x) & 4294967295
+# Between 0 and `most`, as an index: less than 0 is from the end where `back`.
+fn whole_number(x: Float): Float {
+  if x != x { return 0.0; }
+  if x < 0.0 { number_ceil(x) + 0.0 } else { number_floor(x) }
+}
+fn infinite(x: Float): Truth = x == x and x - x != 0.0
+fn is_whole(x: Float): Truth = x - x == 0.0 and number_floor(x) == x
+
+# ---- as texts --------------------------------------------------------------------------------------------
+fn number_string(x: Float): String {
+  if x >= 0.0 and x < 1024.0 {
+    let i = whole(x)
+    if real(i) == x {
+      if numbers_said.of[i] is none { numbers_said.of[i] = string_of("{i}") }
+      return numbers_said.of[i];
+    }
+  }
+  string_of(number_bytes(x))
+}
+fn number_bytes(x: Float): Bytes {
+  if x != x { return "NaN"; }
+  if x > -9007199254740992.0 and x < 9007199254740992.0 { let i = whole(x); if real(i) == x { return "{i}"; } }
+  if infinite(x) { return if x > 0.0 { "Infinity" } else { "-Infinity" }; }
+  if x < 0.0 { return "-{number_bytes(-x)}"; }
+  # As few digits as are read as the same number.
+  let digits = 1
+  if x < 0.000000000000000000000000000001 {
+    # So near 0 there are fewer bits than fifteen digits say.
+    while digits < 17 and not said_same(number_digits(x, digits), x) { digits = digits + 1 }
+    return laid_out(written_number("%.{digits - 1}e", x));
+  }
+  let t = number_digits(x, 15)
+  if said_same(t, x) { digits = 15 } else { t = number_digits(x, 16); digits = 16; if not said_same(t, x) { t = number_digits(x, 17); digits = 17 } }
+  laid_out(written_number("%.{digits - 1}e", x))
+}
+fn said_same(t: Bytes, x: Float): Truth { let y = number_said(t); if y is Number { y == x } else { false } }
+# `d.ddde+NN` as JavaScript lays it out.
+fn laid_out(t: Bytes): Bytes {
+  let e = find_byte(t, 101, 0)
+  let exponent = 0
+  for i in e + 2 .. t.length { exponent = exponent * 10 + t[i] - 48 }
+  if t[e + 1] == 45 { exponent = -exponent }
+  # The digits alone, without the zeros at the end.
+  let digits = if e == 1 { cut(t, 0, 1) } else { cut(t, 0, 1) + cut(t, 2, e) }
+  let n = digits.length
+  while n > 1 and digits[n - 1] == 48 { n = n - 1 }
+  digits = cut(digits, 0, n)
+  let point = exponent + 1
+  if n <= point and point <= 21 { return digits + zeros(point - n); }
+  if 0 < point and point <= 21 { return "{cut(digits, 0, point)}.{cut(digits, point, n)}"; }
+  if -6 < point and point <= 0 { return "0.{zeros(-point)}{digits}"; }
+  let sign = if point - 1 < 0 { "-" } else { "+" }
+  let power = if point - 1 < 0 { 1 - point } else { point - 1 }
+  if n == 1 { "{digits}e{sign}{power}" } else { "{cut(digits, 0, 1)}.{cut(digits, 1, n)}e{sign}{power}" }
+}
+fn zeros(n: Int): Bytes { let b = bytes_new(n); for i in 0 .. n { bytes_put(b, i, 48) } b }
+fn in_base(x: Float, base: Int): Bytes {
+  if x != x { return "NaN"; }
+  if infinite(x) { return if x > 0.0 { "Infinity" } else { "-Infinity" }; }
+  if x < 0.0 { return "-{in_base(-x, base)}"; }
+  let over = number_floor(x)
+  let rest = x - over
+  let before = new_text()
+  let b = real(base)
+  if over == 0.0 { write_byte(before, 48) }
+  while over > 0.0 {
+    let digit = whole(number_fmod(over, b))
+    write_byte(before, if digit < 10 { 48 + digit } else { 87 + digit })
+    over = number_floor(over / b)
+  }
+  let out = new_text()
+  for i in 0 .. before.count { write_byte(out, before.bytes[before.count - 1 - i]) }
+  if rest > 0.0 {
+    write_byte(out, 46)
+    let n = 0
+    while rest > 0.0 and n < 52 {
+      rest = rest * b
+      let digit = whole(rest)
+      write_byte(out, if digit < 10 { 48 + digit } else { 87 + digit })
+      rest = rest - real(digit)
+      n = n + 1
+    }
+  }
+  written_bytes(out)
+}
+
+# ---- as they are written ------------------------------------------------------------------------------------
+fn without_lines(t: Bytes): Bytes {
+  if find_byte(t, 95, 0) < 0 { return t; }
+  let out = new_text()
+  for i in 0 .. t.length { if t[i] != 95 { write_byte(out, t[i]) } }
+  written_bytes(out)
+}
+fn in_digits(t: Bytes, from: Int, base: Int): Value {
+  if from >= t.length { return 0.0 / 0.0; }
+  let x = 0.0
+  for i in from .. t.length {
+    if t[i] != 95 {
+      if digit_of(t[i]) >= base { return 0.0 / 0.0; }
+      x = x * real(base) + real(digit_of(t[i]))
+    }
+  }
+  x
+}
+fn number_written(t: Bytes): Value { let v = number_said(without_lines(t)); if v is Number { v } else { error "SyntaxError: Invalid or unexpected token" } }
+fn hexadecimal_written(t: Bytes): Value = in_digits(t, 2, 16)
+fn octal_written(t: Bytes): Value = in_digits(t, 2, 8)
+fn binary_written(t: Bytes): Value = in_digits(t, 2, 2)
+fn legacy_octal_written(t: Bytes): Value = in_digits(t, 1, 8)
+fn bytes_there(t: Bytes, i: Int, a: Int, b: Int, c: Int): Truth { if t[i] == a and i + 2 < t.length { return t[i + 1] == b and t[i + 2] == c; } false }
+fn is_space_at(t: Bytes, i: Int): Int {
+  let c = t[i]
+  if c == 32 or (c >= 9 and c <= 13) { return 1; }
+  if c == 194 and i + 1 < t.length { if t[i + 1] == 160 { return 2; } }
+  if bytes_there(t, i, 239, 187, 191) or bytes_there(t, i, 225, 154, 128) or bytes_there(t, i, 227, 128, 128) { return 3; }
+  if c == 226 and i + 2 < t.length {
+    if t[i + 1] == 128 and (t[i + 2] <= 138 or t[i + 2] == 168 or t[i + 2] == 169 or t[i + 2] == 175) { return 3; }
+    if t[i + 1] == 129 and t[i + 2] == 159 { return 3; }
+  }
+  0
+}
+fn trimmed_from(t: Bytes): Int {
+  let i = 0
+  while i < t.length { let n = is_space_at(t, i); if n == 0 { return i; } i = i + n }
+  i
+}
+fn trimmed_to(t: Bytes, from: Int): Int {
+  let to = from
+  let i = from
+  while i < t.length { let n = is_space_at(t, i); if n == 0 { i = i + 1; to = i } else { i = i + n } }
+  to
+}
+# The number a text says, all of it.
+fn number_of_text(whole_text: Bytes): Float {
+  let from = trimmed_from(whole_text)
+  let t = cut(whole_text, from, trimmed_to(whole_text, from))
+  if t.length == 0 { return 0.0; }
+  let v: Value = Undefined
+  if t.length > 1 and t[0] == 48 and digit_of(t[1]) > 9 and t[1] != 46 and t[1] != 101 and t[1] != 69 {
+    let c = t[1]
+    if c == 120 or c == 88 { v = in_digits(t, 2, 16) }
+    if c == 111 or c == 79 { v = in_digits(t, 2, 8) }
+    if c == 98 or c == 66 { v = in_digits(t, 2, 2) }
+    return if v is Number { if find_byte(t, 95, 0) < 0 { v } else { 0.0 / 0.0 } } else { 0.0 / 0.0 };
+  }
+  let long = decimal_length(t)
+  if long != t.length or long == 0 { return 0.0 / 0.0; }
+  let x = decimal_said(t)
+  x
+}
+fn decimal_said(t: Bytes): Float {
+  if matches_at(t, 0, "Infinity") or matches_at(t, 0, "+Infinity") { return 1.0 / 0.0; }
+  if matches_at(t, 0, "-Infinity") { return -1.0 / 0.0; }
+  let v = number_said(t)
+  if v is Number { v } else { 0.0 / 0.0 }
+}
+# How many bytes at the start say a decimal number, or 0.
+fn decimal_length(t: Bytes): Int {
+  let i = 0
+  if i < t.length { if t[i] == 43 or t[i] == 45 { i = i + 1 } }
+  if matches_at(t, i, "Infinity") { return i + 8; }
+  let digits = 0
+  while i < t.length and digit_of(t[i]) <= 9 { i = i + 1; digits = digits + 1 }
+  if i < t.length {
+    if t[i] == 46 {
+      let j = i + 1
+      let more = 0
+      while j < t.length and digit_of(t[j]) <= 9 { j = j + 1; more = more + 1 }
+      if digits + more > 0 { i = j; digits = digits + more }
+    }
+  }
+  if digits == 0 { return 0; }
+  if i < t.length {
+    if t[i] == 101 or t[i] == 69 {
+      let j = i + 1
+      if j < t.length { if t[j] == 43 or t[j] == 45 { j = j + 1 } }
+      let k = j
+      while k < t.length and digit_of(t[k]) <= 9 { k = k + 1 }
+      if k > j { i = k }
+    }
+  }
+  i
+}

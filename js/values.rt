@@ -1,0 +1,144 @@
+# What a JavaScript value is, and what there is on the heap.
+#
+# `Unset` is what a variable holds before its value is made; no program ever has it. Where an array
+# has nothing in a place (a hole), that is none.
+value Value = Number: Float | True | False | Undefined | Null | Unset | object
+
+# A text, in UTF-8; `units` is its length as JavaScript has it, in UTF-16 units, so where that is the
+# number of its bytes it is ASCII. Half of a pair that stands alone is written as three bytes.
+object String   { bytes: Bytes, units: Int, var hash: Int, var key: Key? }
+# Two texts, one after the other, that are only put together once anyone looks (`flat`).
+object Rope     { var left: Value, var right: Value, units: Int, size: Int, var flat: String? }
+object Symbol   { description: Value, var key: Key? }
+# What a property is found by: there is one for each text, and one for each symbol. `index`: the
+# number the text is as an index of an array, or -1; or -2, of the names every function has (shapes.rt). `guarded`: some object has had a property of
+# this name that is not a plain one (a setter, or one that is not written to), so that whoever adds
+# one looks for that first.
+object Key      { text: String, hash: Int, index: Int, symbol: Symbol?, var guarded: Truth }
+
+# Every object has these. What not all have is in `more`.
+object Object   { var shape: Shape, var fields: [Value], var more: More? }
+# `root`: the shape of objects that have this one for their prototype and no fields. `numbers`: what
+# is found by a whole number, but in arrays. `state`: 0, or 1 where nothing is added to it, 2 where
+# nothing is taken away either, 3 where nothing changes.
+object More     { var root: Shape?, var numbers: Hash?, var state: Int }
+object Listed is Object { var items: [Value?], var count: Int }
+object Array is Listed {}
+object Arguments is Listed {}
+# `how`: see functions, below. `initial`: the shape of what `new` makes with it, once that is asked
+# for. `dressed`: it has its own `name`, `length` and `prototype`, which it gets when they are.
+object Function is Object { var dressed: Truth }
+object Closure is Function { template: Template, cells: [Cell], var initial: Shape?, var room: Int, var fields_made: Value }
+object Native is Function { name: Key, arity: Int, code: NativeCode, var makes: Native? }
+object Bound is Function { target: Value, receiver: Value, given: [Value] }
+object Boxed is Object { value: Value }
+object Error is Object {}
+object Date is Object { var time: Float }
+object Collection is Object { var table: Hash, how: Int }
+object Iterating is Object { var over: Value, var at: Int, how: Int }
+object Accessor { var getter: Value, var setter: Value }
+
+object Cell     { var value: Value }
+# What a function of the program is, made once. `all`: it is given an array of all it is called with
+# first. `how`: 0 a function, 1 one that makes no objects (an arrow, a method), 2 the constructor of
+# a class, 3 that of one that extends another.
+object Template { name: Key?, var takes: Int, arity: Int, all: Truth, how: Int, code: Code }
+
+# From values to values, in the order they were put there: `table` has places in the others, from 1.
+object Hash     { var keys: [Value?], var values: [Value], var table: [Int], var count: Int, var live: Int }
+
+kept object_prototype: Object = bare_object(rooted(none))
+kept function_prototype: Object = new_object(object_prototype)
+kept array_prototype: Object = new_object(object_prototype)
+kept string_prototype: Object = new_object(object_prototype)
+kept number_prototype: Object = new_object(object_prototype)
+kept boolean_prototype: Object = new_object(object_prototype)
+kept symbol_prototype: Object = new_object(object_prototype)
+kept error_prototype: Object = new_object(object_prototype)
+kept iterator_prototype: Object = new_object(object_prototype)
+kept array_iterator_prototype: Object = new_object(iterator_prototype)
+kept map_prototype: Object = new_object(object_prototype)
+kept set_prototype: Object = new_object(object_prototype)
+kept weakmap_prototype: Object = new_object(object_prototype)
+kept weakset_prototype: Object = new_object(object_prototype)
+kept date_prototype: Object = new_object(object_prototype)
+kept globals: Object = new_object(object_prototype)
+
+kept object_shape: Shape = root(object_prototype)
+kept array_shape: Shape = root(array_prototype)
+kept arguments_shape: Shape = root(object_prototype)
+kept function_shape: Shape = opaque_root(function_prototype)
+kept error_shape: Shape = root(error_prototype)
+kept iterating_shape: Shape = root(array_iterator_prototype)
+
+truth(v) = not (v is Undefined or v is Null or v is False or (v is Number and (v == 0.0 or v != v)) or (v is String and v.units == 0))
+
+fn bare_object(s: Shape): Object = new Object { shape: s, fields: array [Value; 0], more: none }
+fn new_object(prototype: Object): Object = bare_object(root(prototype))
+fn plain_object(): Object = bare_object(object_shape)
+fn new_array(room: Int): Array = new Array { shape: array_shape, fields: array [Value; 0], more: none, items: array [Value?; room], count: 0 }
+fn push(a: Listed, v: Value) {
+  if a.count == a.items.room { a.items = grown(a.items, a.count * 2 + 4) }
+  a.items[a.count] = v
+  a.count = a.count + 1
+}
+fn array_of(args: Words): Array {
+  let a = new_array(args.count)
+  for i in 0 .. args.count { a.items[i] = args[i] }
+  a.count = args.count
+  a
+}
+fn pair_of(a: Value, b: Value): Array { let p = new_array(2); push(p, a); push(p, b); p }
+
+# ---- what the engine makes of the program's functions (engine/meaning.coil) ------------------------
+enters(c: Closure) = c.template.code
+functions(c: Code, n: Key?, arity: Int, kind: Key): Template {
+  let how = 1
+  if kind == name "function" or kind == name "function_all" { how = 0 }
+  if kind == name "constructor" or kind == name "constructor_all" { how = 2 }
+  if kind == name "derived" or kind == name "derived_all" { how = 3 }
+  let all = kind == name "function_all" or kind == name "arrow_all" or kind == name "method_all" or kind == name "constructor_all" or kind == name "derived_all"
+  let called = n
+  if n is Key { if n.text.units == 0 { called = none } }
+  let count = if all { arity - 1 } else { arity }
+  new Template { name: called, takes: count, arity: count, all: all, how: how, code: c }
+}
+natives(n: Key, arity: Int, code: NativeCode): Native =
+  new Native { shape: function_shape, fields: array [Value; 0], more: none, dressed: false, name: n, arity: arity, code: code, makes: none }
+
+op Closure(const template: Template, const cells: Int)
+  | => new Closure { shape: function_shape, fields: array [Value; 0], more: none, dressed: false, template: template, cells: array [Cell; cells], initial: none, room: 0, fields_made: Undefined }
+# How many it says that it takes, where that is fewer than it has names for.
+op Takes(f, const n: Int) | f: Closure => { f.template.takes = n; f }
+                          | error "TypeError: only a function takes any (this is a mistake of the compiler)"
+op Capture(c, const at: Int, cell)
+  | c: Closure, cell: Cell => { c.cells[at] = cell; c }
+  | error "a closure captures a cell (this is a mistake of the compiler)"
+op Cell(v) | => new Cell { value: v }
+op Captured(c, const at: Int)
+  | c: Closure => c.cells[at]
+  | error "only a closure has cells (this is a mistake of the compiler)"
+op GetCell(c)
+  | c: Cell => c.value
+  | error "only a cell has a value (this is a mistake of the compiler)"
+op SetCell(c, v)
+  | c: Cell => { c.value = v; v }
+  | error "only a cell has a value (this is a mistake of the compiler)"
+# A variable read where it may have no value yet.
+op Ready(v, const n: Key)
+  | v: Unset => error "ReferenceError: Cannot access '{n}' before initialization"
+  | => v
+op ReadyThis(v)
+  | v: Unset => error "ReferenceError: Must call super constructor in derived class before accessing 'this' or returning from derived constructor"
+  | => v
+
+# As the engine makes better code of them: room enough for any program that a person writes.
+bytecode {
+  place 2
+  constant 2 "SyntaxError: too many constants in one function"
+  jump 4 "SyntaxError: function too large" "SyntaxError: function too large"
+  whole 2
+  immediate True, False, Undefined, Null, Unset
+  locals 65535 "SyntaxError: too many local variables"
+  captures 65535 "SyntaxError: too many captured variables"
+}

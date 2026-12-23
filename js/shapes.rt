@@ -1,0 +1,124 @@
+# Which properties an object has, where, and of what sort; and its prototype. A shape is the one
+# before it and one property more, so objects that got the same in the same order have one shape,
+# and what is found out of a shape is so of them all.
+#
+# `flags`: 1 it is written to, 2 it is seen by whoever goes through them all, 4 it can be taken away
+# or changed, 8 it is read and written by functions (its field is an Accessor).
+#
+# An object that has very many, or that had some taken away, has a shape of its own with a table
+# (`loose`): of that nothing is remembered where the program reads it. Of an `opaque` one there are
+# names (`name`, `length`, `prototype`) of which it does not say whether they are there.
+object Shape { proto: Object?, before: Shape?, key: Key?, flags: Int, count: Int, loose: Dictionary?, opaque: Truth,
+               settled var after: [Shape?], settled var ways: Int }
+# `keys` and `flags` are by place in the object's fields; a key taken away is none there.
+object Dictionary { var keys: [Key?], var flags: [Int], var table: [Int], var count: Int, var live: Int }
+
+fn rooted(proto: Object?): Shape = new Shape { proto: proto, before: none, key: none, flags: 0, count: 0, loose: none, opaque: false, after: array [Shape?; 0], ways: 0 }
+fn opaque_root(proto: Object?): Shape = new Shape { proto: proto, before: none, key: none, flags: 0, count: 0, loose: none, opaque: true, after: array [Shape?; 0], ways: 0 }
+kept nothing_shape: Shape = rooted(none)
+fn root(proto: Object?): Shape {
+  if proto is none { return nothing_shape; }
+  let m = more_of(proto)
+  if m.root is none { m.root = rooted(proto) }
+  m.root
+}
+fn more_of(o: Object): More {
+  if o.more is none { o.more = new More { root: none, numbers: none, state: 0 } }
+  o.more
+}
+
+pure slot(s: Shape, k: Key): Shape? {
+  let at = s
+  while at.count > 0 {
+    if at.key == k { return at; }
+    at = at.before
+  }
+  none
+}
+# Where in the fields a plain property is; -1 where there is none of the name; -2 where there is one that
+# is read by a function; -3 where the shape does not say.
+pure place(s: Shape, k: Key): Int {
+  if s.loose is Dictionary { return -3; }
+  let at = s
+  while at.count > 0 {
+    if at.key == k { if at.flags & 8 == 0 { return at.count - 1; } return -2; }
+    at = at.before
+  }
+  if s.opaque and k.index == -2 { return -3; }
+  -1
+}
+# The same of one that is written to.
+pure spot(s: Shape, k: Key): Int {
+  if s.loose is Dictionary { return -3; }
+  let at = s
+  while at.count > 0 {
+    if at.key == k { if at.flags & 9 == 1 { return at.count - 1; } return -2; }
+    at = at.before
+  }
+  if s.opaque and k.index == -2 { return -3; }
+  -1
+}
+pure with(s: Shape, k: Key, flags: Int): Shape {
+  for i in 0 .. s.ways { if s.after[i].key == k and s.after[i].flags == flags { return s.after[i]; } }
+  let made = new Shape { proto: s.proto, before: s, key: k, flags: flags, count: s.count + 1, loose: none, opaque: s.opaque, after: array [Shape?; 0], ways: 0 }
+  if s.ways == s.after.room { s.after = grown(s.after, s.ways * 2 + 1) }
+  s.after[s.ways] = made
+  s.ways = s.ways + 1
+  made
+}
+# The shape with the same properties, one of them of other flags, on another root.
+fn again_with(s: Shape, start: Shape, k: Key?, flags: Int): Shape {
+  if s.count == 0 { return start; }
+  let before = again_with(s.before, start, k, flags)
+  let key = s.key
+  if k is Key { if key == k { return with(before, key, flags); } }
+  with(before, key, s.flags)
+}
+
+# ---- dictionaries -------------------------------------------------------------------------------------
+fn loose_shape(proto: Object?, d: Dictionary, opaque: Truth): Shape =
+  new Shape { proto: proto, before: none, key: none, flags: 0, count: 0, loose: d, opaque: opaque, after: array [Shape?; 0], ways: 0 }
+fn dictionary_place(d: Dictionary, k: Key): Int {
+  let mask = d.table.room - 1
+  let at = k.hash & mask
+  while d.table[at] != 0 {
+    let i = d.table[at] - 1
+    if d.keys[i] == k { return i; }
+    at = (at + 1) & mask
+  }
+  -1
+}
+fn dictionary_add(d: Dictionary, k: Key, flags: Int): Int {
+  if d.count == d.keys.room { d.keys = grown(d.keys, d.count * 2 + 8); d.flags = grown(d.flags, d.count * 2 + 8) }
+  if (d.count + 1) * 2 > d.table.room { retable(d) }
+  let i = d.count
+  d.keys[i] = k
+  d.flags[i] = flags
+  d.count = i + 1
+  d.live = d.live + 1
+  enter_place(d, k, i)
+  i
+}
+fn enter_place(d: Dictionary, k: Key, i: Int) {
+  let mask = d.table.room - 1
+  let at = k.hash & mask
+  while d.table[at] != 0 { at = (at + 1) & mask }
+  d.table[at] = i + 1
+}
+fn retable(d: Dictionary) {
+  let room = 16
+  while room < (d.count + 1) * 4 { room = room * 2 }
+  d.table = array [Int; room]
+  for i in 0 .. d.count { let k = d.keys[i]; if k is Key { enter_place(d, k, i) } }
+}
+fn loosen(o: Object) {
+  let s = o.shape
+  if s.loose is Dictionary { return; }
+  let d = new Dictionary { keys: array [Key?; s.count + 8], flags: array [Int; s.count + 8], table: array [Int; 16], count: 0, live: 0 }
+  let at = s
+  while at.count > 0 { d.keys[at.count - 1] = at.key; d.flags[at.count - 1] = at.flags; at = at.before }
+  d.count = s.count
+  d.live = s.count
+  retable(d)
+  o.shape = loose_shape(s.proto, d, s.opaque)
+}

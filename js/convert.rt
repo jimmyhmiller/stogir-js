@@ -1,0 +1,195 @@
+# One sort of value as another.
+kept text_undefined: String = string_of("undefined")
+kept text_null: String = string_of("null")
+kept text_true: String = string_of("true")
+kept text_false: String = string_of("false")
+kept text_object: String = string_of("object")
+kept text_function: String = string_of("function")
+kept text_number: String = string_of("number")
+kept text_string: String = string_of("string")
+kept text_boolean: String = string_of("boolean")
+kept text_symbol: String = string_of("symbol")
+
+fn callable(v: Value): Truth = v is Function
+fn type_of(v: Value): String {
+  if v is Number { return text_number; }
+  if v is String or v is Rope { return text_string; }
+  if v is Function { return text_function; }
+  if v is Object { return text_object; }
+  if v is Undefined { return text_undefined; }
+  if v is True or v is False { return text_boolean; }
+  if v is Null { return text_object; }
+  if v is Symbol { return text_symbol; }
+  broken("a value of no type")
+  text_undefined
+}
+
+# ---- objects as others ------------------------------------------------------------------------------------
+# `hint`: "number", "string" or "default".
+fn primitive_of(v: Value, hint: Key): Value {
+  if not (v is Object) { return v; }
+  let own_way = get_key(v, key_of_symbol(symbol_to_primitive), v)
+  if not (own_way is Undefined or own_way is Null) {
+    let given = call1(own_way, v, hint.text)
+    if given is Object { error "TypeError: Cannot convert object to primitive value" }
+    return given;
+  }
+  let text_first = hint == name "string" or (hint == name "default" and v is Date)
+  let first = get_key(v, if text_first { name "toString" } else { name "valueOf" }, v)
+  if callable(first) { let given = call0(first, v); if not (given is Object) { return given; } }
+  let second = get_key(v, if text_first { name "valueOf" } else { name "toString" }, v)
+  if callable(second) { let given = call0(second, v); if not (given is Object) { return given; } }
+  error "TypeError: Cannot convert object to primitive value"
+}
+fn number_of(v: Value): Float {
+  if v is Number { return v; }
+  if is_string(v) { return number_of_text(bytes_of(v)); }
+  if v is True { return 1.0; }
+  if v is False or v is Null { return 0.0; }
+  if v is Undefined { return 0.0 / 0.0; }
+  if v is Symbol { error "TypeError: Cannot convert a Symbol value to a number" }
+  let p = primitive_of(v, name "number")
+  number_of(p)
+}
+fn whole_of(v: Value): Float { let x = number_of(v); whole_number(x) }
+fn text_of(v: Value): String {
+  if v is String { return v; }
+  if v is Rope { return flat(v); }
+  if v is Number { return number_string(v); }
+  if v is True { return text_true; }
+  if v is False { return text_false; }
+  if v is Undefined { return text_undefined; }
+  if v is Null { return text_null; }
+  if v is Symbol { error "TypeError: Cannot convert a Symbol value to a string" }
+  let p = primitive_of(v, name "string")
+  text_of(p)
+}
+fn object_of(v: Value): Object {
+  if v is Object { return v; }
+  if v is Undefined or v is Null { error "TypeError: Cannot convert undefined or null to object" }
+  new Boxed { shape: root(prototype_for(v)), fields: array [Value; 0], more: none, value: v }
+}
+# What a value that is no object has its properties from.
+fn prototype_for(v: Value): Object {
+  if is_string(v) { return string_prototype; }
+  if v is Number { return number_prototype; }
+  if v is Symbol { return symbol_prototype; }
+  boolean_prototype
+}
+fn key_of(v: Value): Key {
+  if v is String { return key_of_string(v); }
+  if v is Number { return key_of_string(number_string(v)); }
+  if v is Symbol { return key_of_symbol(v); }
+  if v is Object {
+    let p = primitive_of(v, name "string")
+    return key_of(p);
+  }
+  key_of_string(text_of(v))
+}
+fn value_of_key(k: Key): Value { let s = k.symbol; if s is Symbol { s } else { k.text } }
+# The index a number is, or -1.
+pure index_of(x: Float): Int {
+  if x >= 0.0 and x < 4294967295.0 { let i = whole(x); if real(i) == x { return i; } }
+  -1
+}
+
+# ---- the same ------------------------------------------------------------------------------------------------
+fn same_text(a: Value, b: Value): Truth {
+  if units_of(a) != units_of(b) or size_of(a) != size_of(b) { return false; }
+  bytes_of(a) == bytes_of(b)
+}
+fn strictly_equal(a: Value, b: Value): Truth {
+  if a is Number { if b is Number { return a == b; } return false; }
+  if is_string(a) { if is_string(b) { return same_text(a, b); } return false; }
+  a == b
+}
+fn loosely_equal(a: Value, b: Value): Truth {
+  if (a is Undefined or a is Null) and (b is Undefined or b is Null) { return true; }
+  if a is Undefined or a is Null or b is Undefined or b is Null { return false; }
+  if a is Object and b is Object { return a == b; }
+  if a is Object { let p = primitive_of(a, name "default"); return loosely_equal(p, b); }
+  if b is Object { let p = primitive_of(b, name "default"); return loosely_equal(a, p); }
+  if a is Symbol or b is Symbol { return a == b; }
+  if is_string(a) and is_string(b) { return same_text(a, b); }
+  number_of(a) == number_of(b)
+}
+# As Map has it: NaN is NaN, and 0 is -0.
+fn same_value_zero(a: Value, b: Value): Truth {
+  if a is Number { if b is Number { return a == b or (a != a and b != b); } return false; }
+  strictly_equal(a, b)
+}
+fn same_value(a: Value, b: Value): Truth {
+  if a is Number { if b is Number { if a == 0.0 and b == 0.0 { return 1.0 / a == 1.0 / b; } } }
+  same_value_zero(a, b)
+}
+fn hash_of(v: Value): Int {
+  if v is Number {
+    let i = whole(v)
+    if real(i) == v { return mixed(i); }
+    if v != v { return 7; }
+    return mixed(value_word(v));
+  }
+  if is_string(v) { return hash_of_string(flat(v)); }
+  mixed(value_word(v))
+}
+fn mixed(n: Int): Int { let x = (n ^ (n >> 16)) & 4294967295; let y = (x * 73244475) & 4294967295; (y ^ (y >> 16)) & 4294967295 }
+
+# ---- tables from values to values --------------------------------------------------------------------------
+fn new_hash(): Hash = new Hash { keys: array [Value?; 0], values: array [Value; 0], table: array [Int; 0], count: 0, live: 0 }
+fn hash_place(h: Hash, k: Value): Int {
+  if h.live == 0 { return -1; }
+  let mask = h.table.room - 1
+  let at = hash_of(k) & mask
+  while h.table[at] != 0 {
+    let there = h.keys[h.table[at] - 1]
+    if not (there is none) { if same_value_zero(there, k) { return h.table[at] - 1; } }
+    at = (at + 1) & mask
+  }
+  -1
+}
+fn hash_get(h: Hash, k: Value): Value? { let at = hash_place(h, k); if at < 0 { none } else { h.values[at] } }
+fn hash_put(h: Hash, k: Value, v: Value) {
+  let at = hash_place(h, k)
+  if at >= 0 { h.values[at] = v; return; }
+  if h.count == h.keys.room or (h.count + 1) * 2 > h.table.room { rehash(h) }
+  h.keys[h.count] = if k is Number { if k == 0.0 { 0.0 } else { k } } else { k }
+  h.values[h.count] = v
+  h.count = h.count + 1
+  h.live = h.live + 1
+  hash_enter(h, k, h.count)
+}
+fn hash_enter(h: Hash, k: Value, place: Int) {
+  let mask = h.table.room - 1
+  let at = hash_of(k) & mask
+  while h.table[at] != 0 { at = (at + 1) & mask }
+  h.table[at] = place
+}
+# More room, without what was taken away. Whoever goes through a table does so by place, and is told
+# where its place went (`moved`, iterate.rt), as nothing is before it that was not.
+fn rehash(h: Hash) {
+  let room = 8
+  while room < h.live * 2 + 4 { room = room * 2 }
+  if h.live == h.count {
+    h.keys = grown(h.keys, room)
+    h.values = grown(h.values, room)
+  } else {
+    let keys = array [Value?; room]
+    let values = array [Value; room]
+    let n = 0
+    for i in 0 .. h.count { let k = h.keys[i]; if not (k is none) { keys[n] = k; values[n] = h.values[i]; n = n + 1 } }
+    h.keys = keys
+    h.values = values
+    h.count = n
+  }
+  h.table = array [Int; room * 2]
+  for i in 0 .. h.count { let k = h.keys[i]; if not (k is none) { hash_enter(h, k, i + 1) } }
+}
+fn hash_remove(h: Hash, k: Value): Truth {
+  let at = hash_place(h, k)
+  if at < 0 { return false; }
+  h.keys[at] = none
+  h.values[at] = Undefined
+  h.live = h.live - 1
+  true
+}
+fn hash_clear(h: Hash) { h.keys = array [Value?; 0]; h.values = array [Value; 0]; h.table = array [Int; 0]; h.count = 0; h.live = 0 }

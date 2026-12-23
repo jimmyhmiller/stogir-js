@@ -1,0 +1,202 @@
+# What the operators do: on numbers in place, and on the rest by a function of the runtime.
+op Add(a, b)
+  | a: Number, b: Number => a + b
+  | a: String, b: String => concat(a, b)
+  | => add(a, b)
+fn add(a: Value, b: Value): Value {
+  if is_string(a) and is_string(b) { return concat(a, b); }
+  let x = primitive_of(a, name "default")
+  let y = primitive_of(b, name "default")
+  if is_string(x) or is_string(y) {
+    let s = if is_string(x) { x } else { text_of(x) }
+    let t = if is_string(y) { y } else { text_of(y) }
+    return concat(s, t);
+  }
+  number_of(x) + number_of(y)
+}
+op Subtract(a, b) | a: Number, b: Number => a - b
+                  | => { let x = number_of(a); let y = number_of(b); x - y }
+op Multiply(a, b) | a: Number, b: Number => a * b
+                  | => { let x = number_of(a); let y = number_of(b); x * y }
+op Divide(a, b)   | a: Number, b: Number => a / b
+                  | => { let x = number_of(a); let y = number_of(b); x / y }
+# Whole numbers that are not less than 0 need no library: the quotient of two of so few bits, cut to a
+# whole one, is the right one.
+op Remainder(a, b)
+  | a: Number, b: Number, a >= 0.0, a <= 2147483647.0, b > 0.0, b <= 2147483647.0, real(whole(a)) == a, real(whole(b)) == b => a - real(whole(a / b)) * b
+  | a: Number, b: Number => number_fmod(a, b)
+  | => { let x = number_of(a); let y = number_of(b); number_fmod(x, y) }
+op Power(a, b)
+  | a: Number, b: Number, b == 2.0 => a * a
+  | a: Number, b: Number => power(a, b)
+  | => { let x = number_of(a); let y = number_of(b); power(x, y) }
+fn power(x: Float, y: Float): Float {
+  if y != y or ((x == 1.0 or x == -1.0) and infinite(y)) { return 0.0 / 0.0; }
+  number_pow(x, y)
+}
+op BitAnd(a, b) | a: Number, b: Number, near(a), near(b) => real(wrapped(whole(a) & whole(b)))
+                | => { let x = number_of(a); let y = number_of(b); real(int32(x) & int32(y)) }
+op BitOr(a, b)  | a: Number, b: Number, near(a), near(b) => real(wrapped((whole(a) ^ whole(b)) ^ (whole(a) & whole(b))))
+                | => { let x = number_of(a); let y = number_of(b); real((int32(x) ^ int32(y)) ^ (int32(x) & int32(y))) }
+op BitXor(a, b) | a: Number, b: Number, near(a), near(b) => real(wrapped(whole(a) ^ whole(b)))
+                | => { let x = number_of(a); let y = number_of(b); real(int32(x) ^ int32(y)) }
+op Left(a, b)   | a: Number, b: Number, near(a), near(b) => real(wrapped(wrapped(whole(a)) << (whole(b) & 31)))
+                | => { let x = number_of(a); let y = number_of(b); real(wrapped(int32(x) << (int32(y) & 31))) }
+op Right(a, b)  | a: Number, b: Number, near(a), near(b) => real(wrapped(whole(a)) >> (whole(b) & 31))
+                | => { let x = number_of(a); let y = number_of(b); real(int32(x) >> (int32(y) & 31)) }
+op RightUnsigned(a, b)
+  | a: Number, b: Number, near(a), near(b) => real((whole(a) & 4294967295) >> (whole(b) & 31))
+  | => { let x = number_of(a); let y = number_of(b); real(uint32(x) >> (int32(y) & 31)) }
+op BitNot(a) | a: Number, near(a) => real(-1 - wrapped(whole(a)))
+             | => { let x = number_of(a); real(-1 - int32(x)) }
+
+op Less(a, b)    | a: Number, b: Number => a < b
+                 | => less(a, b)
+op AtMost(a, b)  | a: Number, b: Number => a <= b
+                 | => at_most(a, b)
+op More(a, b)    | a: Number, b: Number => a > b
+                 | => { let x = primitive_of(a, name "number"); let y = primitive_of(b, name "number"); less(y, x) }
+op AtLeast(a, b) | a: Number, b: Number => a >= b
+                 | => { let x = primitive_of(a, name "number"); let y = primitive_of(b, name "number"); at_most(y, x) }
+fn less(a: Value, b: Value): Truth {
+  let x = primitive_of(a, name "number")
+  let y = primitive_of(b, name "number")
+  if is_string(x) and is_string(y) { return bytes_of(x) < bytes_of(y); }
+  number_of(x) < number_of(y)
+}
+fn at_most(a: Value, b: Value): Truth {
+  let x = primitive_of(a, name "number")
+  let y = primitive_of(b, name "number")
+  if is_string(x) and is_string(y) { return bytes_of(x) <= bytes_of(y); }
+  number_of(x) <= number_of(y)
+}
+op Same(a, b)    | a: Number, b: Number => a == b
+                 | a: Object => a == b
+                 | => strictly_equal(a, b)
+op Alike(a, b)   | a: Number, b: Number => a == b
+                 | b: Null => a is Undefined or a is Null
+                 | b: Undefined => a is Undefined or a is Null
+                 | => loosely_equal(a, b)
+op Not(a)        | => not truth(a)
+op IsNullish(a)  | => a is Undefined or a is Null
+op IsUndefined(a) | => a is Undefined
+op Numeric(a)    | a: Number => a
+                 | => number_of(a)
+op Negate(a)     | a: Number => -a
+                 | => { let x = number_of(a); -x }
+op Typeof(a)     | => type_of(a)
+op In(k, o)
+  | o: Object => has_value(o, k)
+  | error "TypeError: Cannot use 'in' operator to search for '{quietly(k)}' in {quietly(o)}"
+op InstanceOf(v, f)
+  | f: Closure, v: Object, per k = f.initial, k is Shape, p = k.proto, per s = v.shape, s.proto == p => true
+  | => instance_of(v, f)
+fn instance_of(v: Value, f: Value): Truth {
+  if not (f is Object) { error "TypeError: Right-hand side of 'instanceof' is not callable" }
+  let own_way = get_key(f, key_of_symbol(symbol_has_instance), f)
+  if not (own_way is Undefined or own_way is Null or own_way is Native) { let given = call1(own_way, f, v); return truth(given); }
+  if not callable(f) { error "TypeError: Right-hand side of 'instanceof' is not callable" }
+  made_by(v, f)
+}
+fn made_by(v: Value, f: Value): Truth {
+  if f is Bound { return instance_of(v, f.target); }
+  if not (v is Object) { return false; }
+  let p = get_key(f, name "prototype", f)
+  if not (p is Object) { error "TypeError: Function has non-object prototype '{quietly(p)}' in instanceof check" }
+  let at = v.shape.proto
+  while at is Object { if at == p { return true; } at = at.shape.proto }
+  false
+}
+op Delete(o, k) | => { let to = object_of(o); let key = key_of(k); if delete_key(to, key) { True } else { error "TypeError: Cannot delete property '{key}' of {quietly(o)}" } }
+
+# ---- properties -------------------------------------------------------------------------------------------------
+op GetField(o, const n: Key)
+  | o: Object, per s = o.shape, at = place(s, n), at >= 0 => o.fields[at]
+  | o: Listed, n == name "length" => real(o.count)
+  | o: Object, per s = o.shape, place(s, n) == -1, p = s.proto, p is Object, per t = p.shape, at = place(t, n), at >= 0 => p.fields[at]
+  | o: Object, per s = o.shape, place(s, n) == -1, p = s.proto, p is Object, per t = p.shape, place(t, n) == -1, q = t.proto, q is Object, per u = q.shape, at = place(u, n), at >= 0 => q.fields[at]
+  | o: String, n == name "length" => real(o.units)
+  | o: String, per t = string_prototype.shape, at = place(t, n), at >= 0 => string_prototype.fields[at]
+  | => get_key(o, n, o)
+op SetField(o, const n: Key, v)
+  | o: Object, per s = o.shape, at = spot(s, n), at >= 0, n != name "prototype" => { o.fields[at] = v; v }
+  | o: Object, per s = o.shape, spot(s, n) == -1, s.count < 100, not n.guarded, after = with(s, n, 7), o.more is none, s.count < o.fields.room => { o.fields[s.count] = v; o.shape = after; v }
+  | => { set_key(o, n, v); v }
+op GetIndex(o, k)
+  | o: Array, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, v = o.items[i], not (v is none) => v
+  | => get_value(o, k)
+op SetIndex(o, k, v)
+  | o: Array, k: Number, i = whole(k), i >= 0, i < o.count, real(i) == k, o.more is none => { o.items[i] = v; v }
+  | o: Array, k: Number, i = whole(k), i == o.count, real(i) == k, o.more is none, i < o.items.room => { o.items[i] = v; o.count = i + 1; v }
+  | => { set_value(o, k, v); v }
+
+# ---- names of the whole program ------------------------------------------------------------------------------------
+op GetGlobal(const n: Key)
+  | per s = globals.shape, at = place(s, n), at >= 0 => globals.fields[at]
+  | => global_there(n)
+fn global_there(n: Key): Value {
+  if not has_key(globals, n) { error "ReferenceError: {n} is not defined" }
+  get_key(globals, n, globals)
+}
+op MaybeGlobal(const n: Key) | => get_key(globals, n, globals)
+op SetGlobal(const n: Key, v) | => { set_key(globals, n, v); v }
+op SetGlobalThere(const n: Key, v) | => { if not has_key(globals, n) { error "ReferenceError: {n} is not defined" } set_key(globals, n, v); v }
+# What `this` is in a function that is not strict.
+op Loosely(v)
+  | v: Object => v
+  | v: Undefined => globals
+  | v: Null => globals
+  | => object_of(v)
+op Constant() | error "TypeError: Assignment to constant variable."
+op Something(v)
+  | v: Undefined => error "TypeError: Cannot destructure 'undefined' as it is undefined."
+  | v: Null => error "TypeError: Cannot destructure 'null' as it is null."
+  | => v
+op Regex(source, flags) | => error "SyntaxError: regular expressions are not there yet" 
+
+# ---- objects and arrays written in the program -------------------------------------------------------------------------
+op Object() | => new Object { shape: object_shape, fields: array [Value; 4], more: none }
+op Field(o, const n: Key, v)
+  | o: Object, n.index < 0, per s = o.shape, spot(s, n) == -1, s.count < 100, not n.guarded, after = with(s, n, 7), s.count < o.fields.room => { o.fields[s.count] = v; o.shape = after; v }
+  | o: Object => { define_key(o, n, v, 7); v }
+  | error "TypeError: only an object is made (this is a mistake of the compiler)"
+op FieldAt(o, k, v)
+  | o: Object => { let key = key_of(k); define_key(o, key, v, 7); v }
+  | error "TypeError: only an object is made (this is a mistake of the compiler)"
+op KeyOf(k)
+  | k: String => k
+  | => { let key = key_of(k); value_of_key(key) }
+op Copied(o, from) | o: Object => { copy_all(o, from); from }
+                   | error "TypeError: only an object is made (this is a mistake of the compiler)"
+fn copy_all(o: Object, from: Value) {
+  if from is Undefined or from is Null { return; }
+  let f = object_of(from)
+  for way in 0 .. 2 {
+    let keys = keys_of(f, false, way == 1)
+    for i in 0 .. keys.count {
+      let k = key_of(item(keys, i))
+      let v = get_key(f, k, f)
+      define_key(o, k, v, 7)
+    }
+  }
+}
+op Array(const room: Int) | => new_array(room)
+op Item(a, v)
+  | a: Array, a.count < a.items.room => { a.items[a.count] = v; a.count = a.count + 1; v }
+  | a: Array => { push(a, v); v }
+  | error "TypeError: only an array is made (this is a mistake of the compiler)"
+op Hole(a) | a: Array => { set_far_count(a, a.count + 1); Undefined }
+           | error "TypeError: only an array is made (this is a mistake of the compiler)"
+# What is left of an object without the keys named (`{ a, ...rest } = o`).
+op Without(o, taken) | => {
+  let out = plain_object()
+  copy_all(out, o)
+  if taken is Array { for i in 0 .. taken.count { let k = key_of(item(taken, i)); delete_key(out, k) } }
+  out
+}
+op Empty() | => no_text
+op TextOf(a) | a: String => a
+             | => text_of(a)
+op Joined(a, b)
+  | a: String, b: String => concat(a, b)
+  | => { let t = if is_string(b) { b } else { text_of(b) }; concat(a, t) }

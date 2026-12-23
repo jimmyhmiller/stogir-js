@@ -1,0 +1,8 @@
+# JavaScript, described (js/) in the notations of stogir-runtime, which makes the interpreter, the
+# compiler, the shapes and the collector of it.
+[package]
+name = "stogir-js"
+source-roots = ["tools", "tests"]
+
+[dependencies]
+stogir-runtime = { path = "../stogir-runtime/.worktrees/js-next" }

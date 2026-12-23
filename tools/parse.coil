@@ -1,0 +1,41 @@
+;;; parse [--tree] FILE...: what the grammar (js/js.syntax) makes of each program, or what is wrong in it.
+;;; With one file and --tree, the tree. It says of each file whether it is a program: "ok FILE" or
+;;; "no FILE LINE MESSAGE TOKEN".
+(module stogir-js.tools.parse)
+(import "coil.alloc" :use [malloc-allocator])
+(import "coil.arraylist" :use [ArrayList])
+(import "coil.fs" :as fs)
+(import "coil.string" :as str)
+(import "coil.result" :use [Ok Err])
+(import "coil.langkit.grammar" :as grammar)
+(import "coil.langkit.peg" :as peg)
+(import "stogir-runtime.engine.parse" :as parse)
+
+(const GRAMMAR (include-str "../js/js.syntax"))
+
+(defn show [(t peg/Tree) (text String) (id i64) (deep i64)] (-> void)
+  (let [n (get (.nodes t) id) kids (peg/children t id (malloc-allocator))]
+    (for [_ (range 0 deep)] (print "  "))
+    (if (= (len kids) 0) (println "{} {}" (.tag n) (parse/piece text (.lo (.span n)) (.hi (.span n)))) (println "{}" (.tag n)))
+    (for [k kids] (show t text k (+ deep 1)))))
+
+(defn main [(argc i32) (argv (ptr (ptr i8)))] (-> i64)
+  (let [(mut tree) false (mut wrong) 0 a (malloc-allocator)]
+    (match (grammar/read GRAMMAR a)
+      (Err [d] (panic "the grammar, at {}: {}" (.lo (.span d)) (.message d)))
+      (Ok [g]
+        (let [r (parse/recovery g "" "" "Token" "Newline")]
+          (for [i (range 1 (cast i64 argc))]
+            (let [path (str/from-cstr (load (index argv i)))]
+              (if (= path "--tree") (set! tree true)
+                (match (fs/read-file a path)
+                  (Err [_] (panic "no file {}" path))
+                  (Ok [bytes]
+                    (let [text (cast String bytes) p (parse/parse g r text (ArrayList::new [i64] a))]
+                      (if (> (len (.errors p)) 0)
+                          (let [e (get (.errors p) 0) (mut line) 1]
+                            (for [k (range 0 (.at e))] (when (= (get text k) #\newline) (set! line (+ line 1))))
+                            (set! wrong (+ wrong 1))
+                            (println "no {} {} {} {}" path line (.message e) (.token e)))
+                          (do (println "ok {}" path) (when tree (show (.tree p) text 1 0)))))))))))))
+    (if (> wrong 0) 1 0)))

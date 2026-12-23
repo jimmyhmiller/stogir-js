@@ -1,0 +1,209 @@
+# JavaScript, as a script. What is only an error by what a name is, or by where a statement is, the
+# meanings refuse (meaning.rt). A rule with a sentence for a label has to match where it is come to:
+# if it does not, the sentence is the error.
+#
+# `Newline` looks behind: it matches, taking nothing, where a line ended in the space before here
+# (`behind`, js.language).
+syntax start Program;
+space Space;
+word Word;
+comment Comment;
+
+Program   = ("#!" [^\n]*)? Space @program((!End !Closing Item)*) ProgramEnds;
+Closing   = "}" | ")" | "]";
+Semi      = ';' | &"}" | End | Newline | NoSymbol;
+
+# ---- statements -----------------------------------------------------------------------------------
+Item      = @async_function('async' !Newline 'function' !"*" BindName Function)
+          | @async_generator('async' !Newline 'function' '*' BindName Function)
+          | @generator('function' '*' BindName Function)
+          | @function('function' BindName Function)
+          | @class('class' BindName Class)
+          | @let('let' &(Name | "[" | "{") Declarators) Semi
+          | @const('const' Declarators) Semi
+          | Statement;
+Block     = @block('{' (!"}" !End Item)* BlockEnds);
+Statement = Block
+          | @var('var' Declarators) Semi
+          | @empty(";") Space
+          | @if('if' GroupOpens Expression GroupCloses Statement ('else' Statement)?)
+          | For
+          | @while('while' GroupOpens Expression GroupCloses Statement)
+          | @dowhile('do' Statement WhileCloses GroupOpens Expression GroupCloses) ';'?
+          | @continue(@keyword('continue') (!Newline Label)?) Semi
+          | @break(@keyword('break') (!Newline Label)?) Semi
+          | @return(@keyword('return') (!Newline !(";" | "}" | End) Expression)?) Semi
+          | @throw('throw' !Newline Expression) Semi
+          | Try
+          | @switch('switch' GroupOpens Expression GroupCloses BlockOpens Case* BlockEnds)
+          | @with(@keyword('with') GroupOpens Expression GroupCloses Statement)
+          | @debugger('debugger') Semi
+          | @labelled(Label ':' (@function('function' !"*" BindName Function) | Statement))
+          | @expression(!('function' | 'class') Expression) Semi;
+Declarators = Declarator (',' Declarator)*;
+Declarator  = @declarator(Target ('=' !"=" Expected)?);
+Try       = @try('try' TryBlock (@catch('catch' ('(' Target GroupCloses)? TryBlock) @finally('finally' TryBlock)
+                               | @catch('catch' ('(' Target GroupCloses)? TryBlock)
+                               | @finally('finally' TryBlock) | NoHandler));
+TryBlock  = BlockOpens @block((!"}" !End Item)*) BlockEnds;
+Case      = @case('case' Expression ColonHere @block((!CaseEnds Item)*))
+          | @default('default' ColonHere @block((!CaseEnds Item)*));
+CaseEnds  = 'case' | 'default' | "}" | End;
+For       = 'for' (@forawait('await' '(' Left 'of' Assign GroupCloses Statement)
+                 | GroupOpens (@forin(Left 'in' Expression GroupCloses Statement)
+                             | @forof(!('async' 'of') Left 'of' Assign GroupCloses Statement)
+                             | @for(Start SemiHere @test(ExpressionMaybe) SemiHere @update(ExpressionMaybe) GroupCloses Statement)));
+Left      = @varleft('var' Target) | @letleft('let' &(Name | "[" | "{") Target) | @constleft('const' Target) | Suffixed;
+Start     = @varstart('var' InDeclarators) | @letstart('let' &(Name | "[" | "{") InDeclarators) | @conststart('const' InDeclarators)
+          | @start((!";" InExpression)?);
+InDeclarators = InDeclarator (',' InDeclarator)*;
+InDeclarator  = @declarator(Target ('=' !"=" InAssign)?);
+ExpressionMaybe = (!(";" | ")") Expression)?;
+
+# ---- what is declared -------------------------------------------------------------------------------
+Target    = BindName | @arraypattern('[' ArrayPart* IndexCloses) | @objectpattern('{' (ObjectPart (',' ObjectPart)* ','?)? TableCloses);
+ArrayPart = @hole(",") Space | @restpart('...' Target) ','? | @part(Element) (',' | &"]");
+ObjectPart = @restpart('...' Target)
+          | @keyed(Key ':' Element)
+          | @named(BindName ('=' !"=" Expected)?);
+Element   = @default(Target '=' !"=" Assign) | Target;
+
+# ---- functions ----------------------------------------------------------------------------------------
+Function  = @code(@params(ParamsOpen Params ParamsClose) @body(BodyOpens (!"}" !End Item)* BodyEnds));
+Params    = (Param (',' Param)* ','?)?;
+Param     = @rest('...' Target) | @default(Target '=' !"=" Assign) | Target;
+Arrow     = @code(@params('(' Params ')' | BindName) !Newline '=>' ArrowBody);
+ArrowBody = @body('{' (!"}" !End Item)* BodyEnds) | @gives(!"{" Assign);
+Class     = @heritage(('extends' Suffixed)?) @members(BlockOpens Member* BlockEnds);
+Member    = ';'
+          | @static_block('static' '{' @code(@params("") @body((!"}" !End Item)*)) BlockEnds)
+          | @static('static' !("=" | "(" | ";" | "}") Property) | Property;
+Property  = Method | @field(Key ('=' !"=" @code(@params("") @gives(Expected)))?) Semi;
+Method    = @getter('get' Key &"(" Function) | @setter('set' Key &"(" Function)
+          | @async_generator_method('async' !Newline '*' Key &"(" Function)
+          | @async_method('async' !Newline Key &"(" Function)
+          | @generator_method('*' Key &"(" Function)
+          | @method(Key &"(" Function);
+Key       = @computed('[' Assign IndexCloses) | @private("#" NameText) Space | @key(NameText) Space | String | Number;
+
+# ---- expressions ----------------------------------------------------------------------------------------
+Expression "an expression" = @sequence(Assign (',' Assign)*);
+Expected "expression expected" = Assign;
+Assign    = @async_arrow('async' !Newline Arrow)
+          | @arrow(Arrow)
+          | @yieldall('yield' !Newline '*' Assign)
+          | @yield(@keyword('yield') (!Newline !(")" | "]" | "}" | "," | ";" | ":" | End) Assign)?)
+          | @assign(Conditional (@op(AssignOp) Space Expected)?);
+Conditional = @conditional(Nullish ('?' !("?" | "." ![0-9]) Assign ColonHere Assign)?);
+Nullish   = @nullish(Or ('??' !"=" Or)*);
+Or        = @or(And ('||' !"=" And)*);
+And       = @and(BitOr ('&&' !"=" BitOr)*);
+BitOr     = @binary(BitXor (@op("|" !("|" | "=")) Space BitXor)*);
+BitXor    = @binary(BitAnd (@op("^" !"=") Space BitAnd)*);
+BitAnd    = @binary(Equality (@op("&" !("&" | "=")) Space Equality)*);
+Equality  = @binary(Relation (@op("===" | "!==" | "==" | "!=") Space Relation)*);
+Relation  = @has(@private("#" NameText) Space 'in' Shift) | @binary(Shift ((@op("<=" | ">=" | "<" !"<" | ">" !">") Space | @op('instanceof' | 'in')) Shift)*);
+Shift     = @binary(Sum (@op((">>>" | "<<" | ">>") !"=") Space Sum)*);
+Sum       = @binary(Term (@op("+" !("+" | "=") | "-" !("-" | "=")) Space Term)*);
+Term      = @binary(Power (@op("*" !("*" | "=") | "/" !"=" | "%" !"=") Space Power)*);
+Power     = @power(Unary ("**" !"=" Space Power)?);
+Unary     = @not('!' Unary) | @bitnot('~' Unary)
+          | @before(@op("++" | "--") Space Unary)
+          | @plus('+' Unary) | @negate('-' Unary)
+          | @typeof('typeof' Unary) | @void('void' Unary) | @delete('delete' Unary) | @await('await' Unary)
+          | After;
+After     = @after(Suffixed (!Newline @op("++" | "--") Space)?);
+# The same, where `in` is of the `for` it is in.
+InExpression = @sequence(InAssign (',' InAssign)*);
+InAssign  = @arrow(Arrow) | @assign(InConditional (@op(AssignOp) Space InAssign)?);
+InConditional = @conditional(InNullish ('?' !("?" | "." ![0-9]) Assign ColonHere InAssign)?);
+InNullish = @nullish(InOr ('??' !"=" InOr)*);
+InOr      = @or(InAnd ('||' !"=" InAnd)*);
+InAnd     = @and(InBitOr ('&&' !"=" InBitOr)*);
+InBitOr   = @binary(InBitXor (@op("|" !("|" | "=")) Space InBitXor)*);
+InBitXor  = @binary(InBitAnd (@op("^" !"=") Space InBitAnd)*);
+InBitAnd  = @binary(InEquality (@op("&" !("&" | "=")) Space InEquality)*);
+InEquality = @binary(InRelation (@op("===" | "!==" | "==" | "!=") Space InRelation)*);
+InRelation = @binary(Shift ((@op("<=" | ">=" | "<" !"<" | ">" !">") Space | @op('instanceof')) Shift)*);
+
+AssignOp  = ">>>=" | "<<=" | ">>=" | "**=" | "&&=" | "||=" | "??=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^="
+          | "=" !("=" | ">");
+
+# What follows what it is of: from `?.` on, all of the rest is left out where that is null.
+Suffixed  = @chain((@super('super') &("(" | "." | "[") | New | Primary) Suffix* @optional("?." ![0-9] Space (Args | Index | Get) Suffix*)*);
+Suffix    = Args | Index | "." !"." Space Get | @tagged(Template);
+Args      = @args('(' (!")" Argument (',' !")" Argument)* ','?)? ArgsClose);
+Argument  = @spread('...' Expected) | Assign;
+Index     = @index('[' Expression IndexCloses);
+Get       = @getprivate("#" NameText) Space | @get(FieldName);
+New       = @newtarget('new' '.' 'target')
+          | @new('new' @chain((New | Primary) (Index | "." !"." Space Get | @tagged(Template))*) (Args | @args("")));
+
+Primary   = @async_generator_lambda('async' !Newline 'function' '*' @lambdaname(BindName?) Function)
+          | @async_lambda('async' !Newline 'function' @lambdaname(BindName?) Function)
+          | @generator_lambda('function' '*' @lambdaname(BindName?) Function)
+          | @lambda('function' @lambdaname(BindName?) Function)
+          | @classvalue('class' @lambdaname((!'extends' BindName)?) Class)
+          | @this('this') | @null('null') | @true('true') | @false('false')
+          | Number | String | Template | Regex | Array | Object
+          | @paren('(' Expression GroupCloses) | Name | NoSymbol;
+Array     = @array('[' (@hole(",") Space | @spread('...' Expected) (',' | &"]") | !("]" | End) @element(Assign) (',' | &"]"))* IndexCloses);
+Object    = @object('{' (ObjectItem (',' ObjectItem)* ','?)? TableCloses);
+ObjectItem = @spread('...' Expected) | @pair(Key ':' Expected) | Method
+          | @cover(Name '=' !"=" Expected) | @short(Name);
+
+# ---- words ----------------------------------------------------------------------------------------------
+Number    = (@bigint("0" ([xX] Hex+ ("_" Hex+)* | [oO] [0-7]+ ("_" [0-7]+)* | [bB] [01]+ ("_" [01]+)*)) "n" | @hexadecimal("0" [xX] Hex+ ("_" Hex+)*) | @octal("0" [oO] [0-7]+ ("_" [0-7]+)*) | @binarynumber("0" [bB] [01]+ ("_" [01]+)*)
+             | @bigint(Digits)  "n"
+             | @legacyoctal("0" [0-7]+ ![0-9.eE])
+             | @number((Digits ("." Digits?)? | "." Digits) ([eE] [-+]? Digits)?)) NumberEnds Space;
+Digits    = [0-9]+ ("_" [0-9]+)*;
+Hex       = [0-9a-fA-F];
+String    = (["] @string(([^"\\\n\r] | "\\" ("\r\n" | .))*) StringCloses | ['] @string(([^'\\\n\r] | "\\" ("\r\n" | .))*) SingleCloses) Space;
+Template  = @template("`" (@chars(TemplateChar+) | "${" Space @hole(Expression) "}")* TemplateCloses) Space;
+TemplateChar = [^`\\$] | "\\" . | "$" !"{";
+Regex     = @regex("/" ![*/] @source(RegexChar+) "/" @flags(Word*)) Space;
+RegexChar = "\\" [^\n\r] | "[" ("\\" [^\n\r] | [^\]\\\n\r])* "]" | [^/\x5b\\\n\r];
+
+BindName  = !Reserved @bind(NameText) Space;
+Name      = !Reserved @name(NameText) Space;
+Label     = !Reserved @label(NameText) Space;
+NameText  = NameStart Word*;
+NameStart = [a-zA-Z_$] | Escaped | !(UnicodeSpace | LineEnd) [\x80-\xff];
+Word      = [a-zA-Z0-9_$] | Escaped | !(UnicodeSpace | LineEnd) [\x80-\xff];
+Escaped   = "\\u" (Hex Hex Hex Hex | "{" Hex+ "}");
+Reserved  = ("break" | "case" | "catch" | "class" | "const" | "continue" | "debugger" | "default" | "delete" | "do" | "else" | "enum"
+           | "export" | "extends" | "false" | "finally" | "for" | "function" | "if" | "import" | "instanceof" | "in" | "new" | "null"
+           | "return" | "super" | "switch" | "this" | "throw" | "true" | "try" | "typeof" | "var" | "void" | "while" | "with") !Word;
+
+FieldName    "Unexpected token"  = NameText Space;
+ProgramEnds  "Unexpected token"  = End;
+BlockOpens   "Unexpected token"  = '{';
+BlockEnds    "Unexpected token"  = '}';
+BodyOpens    "Unexpected token"  = '{';
+BodyEnds     "Unexpected token"  = '}';
+ParamsOpen   "Unexpected token"  = '(';
+ParamsClose  "missing ) after formal parameters" = ')';
+ArgsClose    "missing ) after argument list" = ')';
+GroupOpens   "Unexpected token"  = '(';
+GroupCloses  "Unexpected token"  = ')';
+IndexCloses  "Unexpected token"  = ']';
+TableCloses  "Unexpected token"  = '}';
+ColonHere    "Unexpected token"  = ':';
+SemiHere     "Unexpected token"  = ';';
+WhileCloses  "Unexpected token"  = 'while';
+NoHandler    "Missing catch or finally after try" = !"" .;
+StringCloses "Invalid or unexpected token" = ["];
+SingleCloses "Invalid or unexpected token" = ['];
+TemplateCloses "Unterminated template literal" = "`";
+NumberEnds   "Invalid or unexpected token" = !Word;
+NoSymbol     "Unexpected token"  = !"" .;
+
+Token "Unexpected token" = Word+ | "..." | "=>" | "===" | "!==" | "==" | "!=" | "<=" | ">=" | "&&" | "||" | "??" | "?." | "++" | "--" | .;
+End       = !.;
+Newline   = LineEnd;
+LineEnd   = [\n\r] | "\xe2\x80\xa8" | "\xe2\x80\xa9";
+Space     = ([ \t\n\r\x0b\x0c] | Comment | UnicodeSpace | LineEnd)*;
+UnicodeSpace = "\xc2\xa0" | "\xef\xbb\xbf" | "\xe1\x9a\x80" | "\xe2\x80" [\x80-\x8a] | "\xe2\x80\xaf" | "\xe2\x81\x9f" | "\xe3\x80\x80";
+Comment   = "//" (!LineEnd .)* | "/*" (!"*/" .)* CommentCloses;
+CommentCloses "Invalid or unexpected token" = "*/";
